@@ -1,10 +1,13 @@
 {
-  "venvPath": "/home/badrinathan/Desktop/Projects/OpenVoice AI/backend",
+  "venvPath": "/home/badrinathan/Desktop/Projects/OpenVoice AI",
   "venv": ".venv",
   "executionEnvironments": [
     {
       "root": "/home/badrinathan/Desktop/Projects/OpenVoice AI/backend",
-      "extraPaths": ["/home/badrinathan/Desktop/Projects/OpenVoice AI/backend"]
+      "extraPaths": [
+        "/home/badrinathan/Desktop/Projects/OpenVoice AI/backend",
+        "/home/badrinathan/Desktop/Projects/OpenVoice AI/.venv/lib/python3.13/site-packages"
+      ]
     }
   ]
 }
