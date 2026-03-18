@@ -3,7 +3,7 @@
   <img src="https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=white" />
   <img src="https://img.shields.io/badge/FastAPI-0.135-009688?logo=fastapi&logoColor=white" />
   <img src="https://img.shields.io/badge/LangGraph-Swarm-orange?logo=langchain&logoColor=white" />
-  <img src="https://img.shields.io/badge/MongoDB-Checkpoint-47A248?logo=mongodb&logoColor=white" />
+  <img src="https://img.shields.io/badge/MemorySaver-Checkpoint-47A248?logo=python&logoColor=white" />
   <img src="https://img.shields.io/badge/GPU-CUDA-76B900?logo=nvidia&logoColor=white" />
 </p>
 
@@ -17,14 +17,17 @@
 
 | Feature | Description |
 |---|---|
-| 🗣️ **Real-time Voice** | Speak and listen in real-time via the browser — VAD detects speech, ASR transcribes, LLM responds, TTS speaks back |
+| 🗣️ **Real-time Voice** | Speak and listen in real-time via the browser using WebRTC — VAD detects speech, ASR transcribes, LLM responds, TTS speaks back |
 | 🤖 **Multi-Agent Swarm** | 3 specialized agents (Customer Care, Shopper, Order Ops) with seamless handoffs via LangGraph |
 | 🎨 **Animated Agent Orbs** | Each agent has a unique color identity with animated orb visualizations that glow when speaking |
 | 💬 **Dual Mode** | Switch between Voice mode (mic) and Text mode (typing) on the fly |
 | 🔄 **Live Agent Handoffs** | Agents transfer conversations to each other based on context — orb morphs colors during handoff |
-| 🧠 **Conversation Memory** | MongoDB-backed checkpointer persists conversation state across the session |
+| 🧠 **Conversation Memory** | In-memory checkpointer (`MemorySaver`) persists conversation state across the session for zero latency |
 | ⚡ **GPU Accelerated** | VAD (Silero), ASR (Qwen3-0.6B), and TTS (Piper) all run on CUDA when available |
 | 🎤 **Interrupt Support** | Interrupt the AI mid-sentence — it remembers where it was cut off |
+| 🔇 **Noise Reduction** | Real-time audio denoising using DeepFilterNet3 ONNX model (toggleable via UI) |
+| 🌐 **Language Guard** | Production-grade English language enforcement gate using `langid` to drop spurious noise/translations |
+| ⏱️ **Latency Tracking** | Granular latency metrics tracking (TTFT, TTFA, and agent switching) |
 
 ---
 
@@ -35,27 +38,30 @@ graph TB
     subgraph Frontend["React Frontend (Vite)"]
         UI[Animated UI Orbs]
         Audio[Web Audio API]
-        WS_Client[WebSocket Client]
+        RTC_Client[WebRTC Client]
+        WS_Client["WebSocket Client (Text Chat)"]
         
-        Audio <--> WS_Client
+        Audio <--> RTC_Client
+        RTC_Client <--> UI
         WS_Client <--> UI
     end
 
     subgraph Backend["FastAPI Backend"]
-        WS_Server[WebSocket Endpoint]
+        WS_Server["WebSocket Endpoint"]
+        WebRTC["WebRTC Endpoint"]
         Pipeline[WebVoicePipeline]
         
         subgraph Models["ML Models"]
-            VAD[Silero VAD]
-            ASR[Qwen3 ASR]
-            TTS[Piper TTS]
+            VAD["Silero VAD"]
+            ASR["Qwen3 ASR"]
+            TTS["Piper TTS"]
         end
         
         subgraph Agents["LangGraph Swarm"]
-            State[(MongoDB Checkpointer)]
-            CC[CustomerCare]
-            Shop[Shopper]
-            Ops[OrderOps]
+            State[("MemorySaver Checkpointer")]
+            CC["CustomerCare (Alpha)"]
+            Shop["Shopper (Gamma)"]
+            Ops["OrderOps (Beta)"]
             
             CC <--> State
             Shop <--> State
@@ -63,11 +69,13 @@ graph TB
         end
         
         WS_Server <--> Pipeline
+        WebRTC <--> Pipeline
         Pipeline <--> Models
         Pipeline <--> Agents
     end
 
-    WS_Client <-->|ws://voice or ws://chat| WS_Server
+    WS_Client <-->|ws://chat| WS_Server
+    RTC_Client <-->|WebRTC Data Channels| WebRTC
 ```
 
 ---
@@ -76,9 +84,9 @@ graph TB
 
 | Agent | Voice | Color | Specialization | Tools |
 |---|---|---|---|---|
-| **Customer Care** | 🇬🇧 Alba (British) | 🟣 `#6C63FF` | Returns, refunds, policies, general help | `lookup_policy`, transfer tools |
-| **Shopper** | 🇺🇸 Bryce (American) | 🟢 `#00C9A7` | Product search, recommendations, catalog | `search_catalog`, transfer tools |
-| **Order Ops** | 🇺🇸 HFC Female | 🔴 `#FF6B6B` | Order tracking, delivery status, operations | `check_order_status`, transfer tools |
+| **Customer Care (Alpha)** | 🇬🇧 Alba (British) | 🟣 `#4B8DFF` | Returns, refunds, policies, general help | `lookup_policy`, transfer tools |
+| **Shopper (Gamma)** | 🇺🇸 Bryce (American) | 🟢 `#00C9A7` | Product search, recommendations, catalog | `search_catalog`, transfer tools |
+| **Order Ops (Beta)** | 🇺🇸 HFC Female | 🔴 `#FF6FAE` | Order tracking, delivery status, operations | `check_order_status`, transfer tools |
 
 Each agent can **transfer seamlessly** to another via LangGraph tool calls. The user never notices the handoff — the orb simply morphs its color.
 
@@ -102,8 +110,9 @@ OpenVoice AI/
 │   │   │       └── order_ops.py
 │   │   ├── asr/                    # 🎤 Automatic Speech Recognition
 │   │   │   └── whisper.py          # Qwen3-ASR-0.6B model wrapper
-│   │   ├── audio/                  # 🔊 Audio I/O (CLI mode)
-│   │   │   └── io.py               # sounddevice mic/speaker (CLI only)
+│   │   ├── audio/                  # 🔊 Audio processing & I/O
+│   │   │   ├── io.py               # sounddevice mic/speaker (CLI only)
+│   │   │   └── denoiser.py         # DeepFilterNet3 ONNX audio denoiser
 │   │   ├── core/                   # ⚙️ Core abstractions
 │   │   │   ├── interfaces.py       # IVAD, IASR, ILLM, ITTS interfaces
 │   │   │   └── pipeline.py         # Original CLI voice pipeline
@@ -112,7 +121,8 @@ OpenVoice AI/
 │   │   ├── tts/                    # 🗣️ Text-to-Speech
 │   │   │   └── piper.py            # Piper TTS (ONNX, GPU-accelerated)
 │   │   ├── utils/                  # 🛠️ Utilities
-│   │   │   └── chunker.py          # SentenceChunker for TTS streaming
+│   │   │   ├── chunker.py          # SentenceChunker for TTS streaming
+│   │   │   └── language_guard.py   # English language enforcement gate
 │   │   └── vad/                    # 🎯 Voice Activity Detection
 │   │       └── silero.py           # Silero VAD (PyTorch, GPU)
 │   ├── models/                     # 📦 Downloaded TTS voice models
@@ -127,9 +137,11 @@ OpenVoice AI/
 │   │   │   ├── TranscriptPanel.jsx # Conversation sidebar
 │   │   │   ├── TextInputBar.jsx    # Text chat input
 │   │   │   ├── ConnectionStatus.jsx# WebSocket status dot
+│   │   │   ├── NoiseReductionToggle.jsx # UI toggle for audio denoiser
 │   │   │   └── ModeToggle.jsx      # Voice ↔ Text switch
 │   │   ├── hooks/                  # 🪝 Custom React hooks
-│   │   │   ├── useWebSocket.js     # WebSocket connection management
+│   │   │   ├── useWebSocket.js     # WebSocket connection management (Text)
+│   │   │   ├── useWebRTC.js        # WebRTC connection management (Voice)
 │   │   │   ├── useAudio.js         # Mic capture + TTS playback
 │   │   │   └── useVoicePipeline.js # Orchestration hook
 │   │   ├── config/
@@ -140,10 +152,10 @@ OpenVoice AI/
 │   ├── index.html
 │   ├── vite.config.js
 │   └── package.json
-
+│
 ├── pyproject.toml                  # Python dependencies (uv)
 ├── uv.lock                         # Locked dependency versions
-
+│
 └── .gitignore
 ```
 
@@ -158,7 +170,6 @@ OpenVoice AI/
 | **Python** | 3.12.x | Backend runtime |
 | **uv** | Latest | Python package manager |
 | **Node.js** | 18+ | Frontend tooling |
-| **MongoDB** | 4.4+ | Session persistence |
 | **CUDA** | 11.8+ | GPU acceleration (optional) |
 
 ### 1. Clone the Repository
@@ -268,14 +279,15 @@ The agent orb transitions through visual states:
 | `GET` | `/api/health` | Health check, shows if models are loaded |
 | `GET` | `/api/agents` | Returns list of available agents with metadata |
 
-### WebSocket
+### Realtime Transport (WebRTC / WebSocket)
 
 | Path | Mode | Protocol |
 |---|---|---|
-| `/ws/voice` | Voice mode | Binary (PCM audio) + JSON (status/transcripts) |
-| `/ws/chat` | Text mode | JSON only |
+| `/api/webrtc/offer` | Voice mode (primary) | WebRTC Data Channels (Binary PCM + JSON) |
+| `/ws/voice` | Voice mode (fallback) | WebSocket (Binary PCM + JSON) |
+| `/ws/chat` | Text mode | WebSocket (JSON only) |
 
-**WebSocket message types (server → client):**
+**Control message types (server → client):**
 
 ```json
 {"type": "session", "threadId": "...", "agent": "CustomerCare"}
@@ -294,12 +306,15 @@ The agent orb transitions through visual states:
 |---|---|
 | Runtime | Python 3.11+ |
 | Web Server | FastAPI + Uvicorn |
+| WebRTC | aiortc |
 | Agent Framework | LangGraph Swarm |
 | LLM | OpenAI GPT-4o-mini |
 | ASR | Qwen3-ASR-0.6B (GPU) |
 | TTS | Piper TTS (ONNX, GPU) |
 | VAD | Silero VAD (PyTorch, GPU) |
-| Database | MongoDB (checkpoint persistence) |
+| Denoising | DeepFilterNet3 (ONNX) |
+| Language ID | langid |
+| Database | In-memory (MemorySaver) |
 | Package Manager | uv |
 
 ### Frontend
@@ -308,7 +323,7 @@ The agent orb transitions through visual states:
 | Framework | React 19 + Vite |
 | Styling | Vanilla CSS (design tokens) |
 | Audio | Web Audio API |
-| Communication | WebSocket (native) |
+| Communication | WebRTC (Data Channels) / WebSocket |
 | Font | Inter (Google Fonts) |
 
 ---
@@ -320,7 +335,7 @@ The codebase follows SOLID design principles:
 - **Single Responsibility** — Each component, hook, and module has one job (e.g., `VoiceOrb` only renders, `useAudio` only handles audio)
 - **Open/Closed** — Agent config in `agents.js` is extendable without modifying components. Add a new agent by adding an entry.
 - **Liskov Substitution** — All backend modules implement abstract interfaces (`IVAD`, `IASR`, `ILLM`, `ITTS`). Swap implementations freely.
-- **Interface Segregation** — `useVoicePipeline` exposes a clean API without leaking WebSocket or Audio internals to components.
+- **Interface Segregation** — `useVoicePipeline` exposes a clean API without leaking WebRTC/WebSocket or Audio internals to components.
 - **Dependency Inversion** — React components receive data via props from hooks, not from globals. Backend pipeline depends on interfaces, not concrete classes.
 
 ---
@@ -330,29 +345,29 @@ The codebase follows SOLID design principles:
 ```mermaid
 flowchart TD
     subgraph Browser["Browser Client"]
-        Mic[Microphone API]
-        Speak[Audio Playback]
-        Mic -->|32ms PCM chunks| WS1[WebSocket]
-        WS2[WebSocket] -->|Base64 PCM| Speak
+        Mic["Microphone API"]
+        Speak["Audio Playback"]
+        Mic -->|32ms PCM chunks| RTC["WebRTC Data Channels"]
+        RTC -->|Base64 PCM| Speak
     end
 
     subgraph Backend["FastAPI Backend"]
-        WS1 --> VAD{Silero VAD}
+        RTC --> VAD{Silero VAD}
         VAD -->|Noise| Drop[Discard]
         VAD -->|"speech (vol > 0.005)"| Buf[Audio Buffer]
         
-        Buf -->|Complete Phrase| ASR[Qwen3 ASR]
+        Buf -->|Complete Phrase| ASR["Qwen3 ASR"]
         ASR -->|Text| Swarm{LangGraph Swarm}
         
         Swarm -->|Token Stream| Chunker[Sentence Chunker]
-        Chunker -->|Complete Sentences| TTS[Piper TTS]
-        TTS -->|Audio Bytes| WS2
+        Chunker -->|Complete Sentences| TTS["Piper TTS"]
+        TTS -->|Audio Bytes| RTC
     end
     
     subgraph Agents["LangGraph Agents"]
-        Swarm <--> CC[Customer Care]
-        Swarm <--> SH[Shopper]
-        Swarm <--> OO[Order Ops]
+        Swarm <--> CC["Customer Care (Alpha)"]
+        Swarm <--> SH["Shopper (Gamma)"]
+        Swarm <--> OO["Order Ops (Beta)"]
     end
 ```
 
@@ -370,6 +385,8 @@ flowchart TD
 | `ASR_BACKEND` | ❌ | `transformers` | ASR backend: `transformers` or `vllm` |
 | `ASR_STREAMING_CHUNK_SIZE_SEC` | ❌ | `0.64` | Streaming ASR decode chunk size in seconds |
 | `ASR_ALLOW_BACKEND_FALLBACK` | ❌ | `true` | Fall back to transformers if vLLM ASR fails to initialize |
+| `ASR_ENFORCE_ENGLISH` | ❌ | `true` | Enable backend language enforcement gate |
+| `ASR_ENGLISH_CONFIDENCE_THRESHOLD` | ❌ | `0.80` | Language ID confidence threshold |
 | `DATABASE_URL` | ❌ | `mongodb://localhost:27017/` | MongoDB connection URL |
 
 ### Adding a New Agent
@@ -390,4 +407,3 @@ This project is for educational and research purposes.
 <p align="center">
   Built with ❤️ by <strong>The Three !</strong>
 </p>
-
