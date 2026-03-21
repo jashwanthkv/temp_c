@@ -498,13 +498,17 @@ class WebVoicePipeline:
                 # Use streaming TTS when available for lower time-to-first-audio
                 if hasattr(tts, 'synthesize_streaming'):
                     loop = asyncio.get_event_loop()
-                    chunks = await loop.run_in_executor(
-                        None, lambda: list(tts.synthesize_streaming(sentence))
-                    )
-                    tts_latency = time.time() - tts_start
+                    stream = tts.synthesize_streaming(sentence)
                     print(f"  [TTS] '{sentence[:40]}...'")
-                    
-                    for audio_data, fs in chunks:
+
+                    while True:
+                        chunk = await loop.run_in_executor(
+                            None, lambda: next(stream, None)
+                        )
+                        if chunk is None:
+                            break
+
+                        audio_data, fs = chunk
                         if self._cancel_response or len(audio_data) == 0:
                             break
                         if trace.first_audio_sent_at is None:
@@ -515,6 +519,7 @@ class WebVoicePipeline:
                             "data": pcm_data,
                             "sample_rate": fs,
                         })
+                    tts_latency = time.time() - tts_start
                 else:
                     # Fallback for TTS models without streaming
                     audio_data, fs = await asyncio.get_event_loop().run_in_executor(
