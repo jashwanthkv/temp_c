@@ -26,7 +26,11 @@ class Denoiser:
         opts.inter_op_num_threads = 1
         opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         
-        self.session = ort.InferenceSession(model_path, sess_options=opts)
+        self.session = ort.InferenceSession(
+            model_path, 
+            sess_options=opts,
+            providers=['CUDAExecutionProvider', 'CPUExecutionProvider']
+        )
         
         # Default attenuation limit. 12 dB is standard for "gentle" denoising.
         self.atten_lim_db = np.array(12.0, dtype=np.float32)

@@ -10,3 +10,5 @@ class VoiceState(TypedDict):
     """
     messages: Annotated[Sequence[BaseMessage], operator.add]
     active_agent: str
+    language_code: str       # ISO 639-1 from Whisper, e.g. "hi", "ta", "bn" — updated every turn
+    language_name: str       # Display name, e.g. "Hindi", "Tamil" — for LLM prompt readability

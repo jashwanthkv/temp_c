@@ -52,23 +52,20 @@ class WebRTCOffer(BaseModel):
 def _build_pipeline() -> "WebVoicePipeline":
     """Instantiate the heavy ML models (runs once, in-process)."""
     from src.vad.silero import SileroVAD
-    from src.asr.qwen import ASRModel
-    from src.tts.piper import TTSModel
+    from src.asr.whisper_asr import WhisperASR
+    from src.tts.indic_tts import IndicParlerTTS
     from src.api.web_pipeline import WebVoicePipeline
-    from src.tts.kitten import TTSModel as KittenTTS
 
     print("[Server] Loading AI models...")
     vad = SileroVAD()
-    asr = ASRModel()
-    # tts_models = {
-    #     "CustomerCare": TTSModel(model_name="en_GB-alba-medium"),
-    #     "Shopper": TTSModel(model_name="en_US-bryce-medium", speed=1.20),
-    #     "OrderOps": TTSModel(model_name="en_US-hfc_female-medium"),
-    # }
+    asr = WhisperASR()
+    # All agents share the same TTS model instance — voice differentiation
+    # is done via description prompts, not separate model files.
+    shared_tts = IndicParlerTTS()
     tts_models = {
-        "CustomerCare": KittenTTS(voice="Kiki", speed=1.0),
-        "Shopper": KittenTTS(voice="Bella", speed=1.0),
-        "OrderOps": KittenTTS(voice="Jasper", speed=1.0),
+        "CustomerCare": shared_tts,
+        "Shopper": shared_tts,
+        "OrderOps": shared_tts,
     }
     pipeline = WebVoicePipeline(vad=vad, asr=asr, tts_models=tts_models)
     print("[Server] AI models ready.")
@@ -275,17 +272,20 @@ async def webrtc_offer(offer: WebRTCOffer):
             return
 
         if result["status"] == "speech_partial":
-            if "text" in result:
-                text = str(result["text"]).strip()
-            else:
-                text = await asyncio.get_event_loop().run_in_executor(
+            if "audio" in result:
+                asr_result = await asyncio.get_event_loop().run_in_executor(
                     None, conn_pipeline.transcribe, result["audio"]
                 )
+                text = asr_result.text
+            else:
+                text = ""
             if text:
                 await send_control({
                     "type": "transcript",
                     "role": "user",
                     "text": text,
+                    "language": conn_pipeline._current_language_code,
+                    "language_name": conn_pipeline._current_language_name,
                     "partial": True,
                 })
             return
@@ -294,17 +294,20 @@ async def webrtc_offer(offer: WebRTCOffer):
             return
 
         await send_control({"type": "status", "value": "processing"})
-        if "text" in result:
-            text = str(result["text"]).strip()
-        else:
-            text = await asyncio.get_event_loop().run_in_executor(
+        if "audio" in result:
+            asr_result = await asyncio.get_event_loop().run_in_executor(
                 None, conn_pipeline.transcribe, result["audio"]
             )
+            text = asr_result.text
+        else:
+            text = ""
         if text and len(text.strip()) >= 2:
             await send_control({
                 "type": "transcript",
                 "role": "user",
                 "text": text,
+                "language": conn_pipeline._current_language_code,
+                "language_name": conn_pipeline._current_language_name,
                 "partial": False,
             })
             await start_response(text)
@@ -343,17 +346,20 @@ async def webrtc_offer(offer: WebRTCOffer):
             return
 
         await send_control({"type": "status", "value": "processing"})
-        if "text" in result:
-            text = str(result["text"]).strip()
-        else:
-            text = await asyncio.get_event_loop().run_in_executor(
+        if "audio" in result:
+            asr_result = await asyncio.get_event_loop().run_in_executor(
                 None, conn_pipeline.transcribe, result["audio"]
             )
+            text = asr_result.text
+        else:
+            text = ""
         if text and len(text.strip()) >= 2:
             await send_control({
                 "type": "transcript",
                 "role": "user",
                 "text": text,
+                "language": conn_pipeline._current_language_code,
+                "language_name": conn_pipeline._current_language_name,
                 "partial": False,
             })
             await start_response(text)
@@ -536,34 +542,40 @@ async def websocket_voice(ws: WebSocket):
 
                 elif result["status"] == "speech_partial":
                     # Stream intermediate ASR transcript back to the UI
-                    if "text" in result:
-                        text = str(result["text"]).strip()
-                    else:
-                        text = await asyncio.get_event_loop().run_in_executor(
+                    if "audio" in result:
+                        asr_result = await asyncio.get_event_loop().run_in_executor(
                             None, conn_pipeline.transcribe, result["audio"]
                         )
+                        text = asr_result.text
+                    else:
+                        text = ""
                     if text and len(text.strip()) > 0:
                         await ws.send_json({
                             "type": "transcript",
                             "role": "user",
                             "text": text,
+                            "language": conn_pipeline._current_language_code,
+                            "language_name": conn_pipeline._current_language_name,
                             "partial": True
                         })
 
                 elif result["status"] == "speech_end":
                     await ws.send_json({"type": "status", "value": "processing"})
-                    if "text" in result:
-                        text = str(result["text"]).strip()
-                    else:
-                        text = await asyncio.get_event_loop().run_in_executor(
+                    if "audio" in result:
+                        asr_result = await asyncio.get_event_loop().run_in_executor(
                             None, conn_pipeline.transcribe, result["audio"]
                         )
+                        text = asr_result.text
+                    else:
+                        text = ""
                     if text and len(text.strip()) >= 2:
                         # Send the final locked-in transcript
                         await ws.send_json({
                             "type": "transcript",
                             "role": "user",
                             "text": text,
+                            "language": conn_pipeline._current_language_code,
+                            "language_name": conn_pipeline._current_language_name,
                             "partial": False
                         })
                         # Generate the AI response using the final text
@@ -591,17 +603,20 @@ async def websocket_voice(ws: WebSocket):
                         continue
                     
                     await ws.send_json({"type": "status", "value": "processing"})
-                    if "text" in result:
-                        text = str(result["text"]).strip()
-                    else:
-                        text = await asyncio.get_event_loop().run_in_executor(
+                    if "audio" in result:
+                        asr_result = await asyncio.get_event_loop().run_in_executor(
                             None, conn_pipeline.transcribe, result["audio"]
                         )
+                        text = asr_result.text
+                    else:
+                        text = ""
                     if text and len(text.strip()) >= 2:
                         await ws.send_json({
                             "type": "transcript",
                             "role": "user",
                             "text": text,
+                            "language": conn_pipeline._current_language_code,
+                            "language_name": conn_pipeline._current_language_name,
                             "partial": False
                         })
                         await start_response(text)

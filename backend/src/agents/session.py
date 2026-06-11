@@ -121,17 +121,23 @@ class VoiceSession:
         else:
             self.add_ai_message(text)
 
-    def stream_response(self, user_text: str) -> Iterator[str]:
+    def stream_response(
+        self,
+        user_text: str,
+        language_code: str = "en",
+        language_name: str = "English",
+    ) -> Iterator[str]:
         """
         Streams token chunks as they arrive from the LangGraph execution.
+        Language fields are passed through to agent nodes via VoiceState.
         """
         
-        # agent_before = self._cached_agent
-        # print(f"\n[Agent: {agent_before}] Processing: \"{user_text}\"")
-        
-        # We only pass the new user message. The checkpointer retains the rest.
-        inputs: dict[str, list[BaseMessage]] = {
-            "messages": [HumanMessage(content=user_text)]
+        # We pass the new user message + language context.
+        # The checkpointer retains the rest of the conversation history.
+        inputs: dict[str, Any] = {
+            "messages": [HumanMessage(content=user_text)],
+            "language_code": language_code,
+            "language_name": language_name,
         }
         
         yield_buffer = ""
@@ -169,4 +175,3 @@ class VoiceSession:
 
         if yield_buffer:
             print(f"[{self._cached_agent}]: {yield_buffer.strip()}")
-

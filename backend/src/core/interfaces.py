@@ -6,14 +6,14 @@ import numpy as np
 
 
 @dataclass
-class ASRStreamHandle:
+class ASRResult:
     """
-    Mutable per-stream ASR state that lives at the connection/pipeline level.
-    Implementations can store backend-specific objects in `backend_state`.
+    Result from ASR transcription.
+    Whisper returns text + detected language per utterance.
     """
-    backend_state: Any
-    text: str = ""
-    language: str = ""
+    text: str
+    language_code: str  # ISO 639-1, e.g. "hi", "ta", "bn", "en"
+    confidence: float
 
 
 class IVAD(ABC):
@@ -24,38 +24,16 @@ class IVAD(ABC):
 
 class IASR(ABC):
     @abstractmethod
-    def transcribe(self, audio_array: np.ndarray) -> str:
-        """Transcribes the given audio array into text."""
+    def transcribe(self, audio_array: np.ndarray, sample_rate: int = 16000) -> ASRResult:
+        """Transcribes the given audio array into text with language detection."""
         pass
-
-    @property
-    def supports_streaming(self) -> bool:
-        """Whether this ASR implementation supports true incremental streaming."""
-        return False
-
-    def create_stream(
-        self,
-        context: str = "",
-        language: str | None = None,
-        chunk_size_sec: float = 2.0,
-    ) -> ASRStreamHandle:
-        raise NotImplementedError("Streaming ASR is not supported by this backend.")
-
-    def stream_transcribe(
-        self,
-        audio_chunk: np.ndarray,
-        stream: ASRStreamHandle,
-    ) -> str:
-        raise NotImplementedError("Streaming ASR is not supported by this backend.")
-
-    def finish_stream(self, stream: ASRStreamHandle) -> str:
-        raise NotImplementedError("Streaming ASR is not supported by this backend.")
 
 class ITTS(ABC):
     @abstractmethod
-    def synthesize(self, text: str) -> Tuple[np.ndarray, int]:
+    def synthesize(self, text: str, voice_description: str = "") -> Tuple[np.ndarray, int]:
         """
         Synthesizes text into audio.
+        voice_description: prompt describing the desired voice style (for prompt-based TTS).
         Returns a tuple of (audio_array, sample_rate).
         """
         pass

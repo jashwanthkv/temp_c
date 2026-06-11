@@ -12,6 +12,23 @@ warnings.filterwarnings('ignore', category=UserWarning)
 
 load_dotenv(find_dotenv())
 
+
+def build_language_instruction(lang_code: str, lang_name: str) -> str:
+    """
+    Build a language instruction to inject into agent system prompts.
+    Returns empty string for English (no special instruction needed).
+    For other languages, instructs the LLM to respond in that language's script.
+    """
+    if lang_code == "en":
+        return ""
+    return (
+        f"IMPORTANT: The user is speaking {lang_name}. "
+        f"You MUST respond entirely in {lang_name} script. "
+        f"Do not mix in English unless the user explicitly asks. "
+        f"If you don't know a term in {lang_name}, use the closest equivalent naturally."
+    )
+
+
 class LLMModel(ILLM):
     def __init__(self) -> None:
         """

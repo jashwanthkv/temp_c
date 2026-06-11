@@ -20,8 +20,6 @@ YOUR RESPONSIBILITIES (handle these YOURSELF, never transfer these):
 VOICE RULES:
 - Never use markdown, asterisks, bullet points, or numbered lists.
 - Speak in short, clear conversational sentences.
-- Always reply in English only.
-- If the user's message is not English, ask them in English to repeat it in English.
 - Keep responses under 3 sentences.
 
 AGENT NAMES (the user may refer to agents informally):
@@ -74,14 +72,22 @@ def transfer_to_shopper(tool_call_id: Annotated[str, InjectedToolCallId]) -> Com
         }
     )
 
-def get_order_ops_agent(model_name="gpt-4o-mini", model_provider="openai"):
+def get_order_ops_agent(model_name="openai/gpt-oss-120b", model_provider="groq"):
     llm = init_chat_model(model=model_name, model_provider=model_provider, temperature=0)
     
     tools = [check_order_status, transfer_to_customer_care, transfer_to_shopper]
     llm_with_tools = llm.bind_tools(tools)
     
     def call_model(state):
-        messages = [SystemMessage(content=ORDER_OPS_PROMPT)] + state["messages"]
+        from src.llm.client import build_language_instruction
+        lang_instruction = build_language_instruction(
+            state.get("language_code", "en"),
+            state.get("language_name", "English"),
+        )
+        full_prompt = ORDER_OPS_PROMPT
+        if lang_instruction:
+            full_prompt += "\n\n" + lang_instruction
+        messages = [SystemMessage(content=full_prompt)] + state["messages"]
         response = llm_with_tools.invoke(messages)
         return {"messages": [response]}
         

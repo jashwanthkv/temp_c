@@ -2,6 +2,9 @@
 WebSocket-adapted voice pipeline for browser-based audio streaming.
 Receives audio chunks from WebSocket, processes through VAD → ASR → LLM → TTS,
 and sends results back over WebSocket.
+
+Multilingual: Whisper auto-detects language per utterance. Language flows through
+the entire pipeline so agents respond in the detected language.
 """
 
 import asyncio
@@ -13,14 +16,43 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
-from src.core.interfaces import ASRStreamHandle, IASR, ITTS, IVAD
+from src.core.interfaces import ASRResult, IASR, ITTS, IVAD
 from src.agents.session import VoiceSession
 from src.utils.chunker import SentenceChunker
-from src.utils.language_guard import EnglishLanguageGuard
+from src.utils.language_guard import LanguageValidator
 from src.audio.denoiser import Denoiser
 
 SendCallback = Callable[[dict[str, Any]], Awaitable[None]]
-ENGLISH_RETRY_MESSAGE = "I can help in English. Please say that again in English."
+
+# ─── Per-agent voice descriptions for TTS ───────────────────────────────────
+# These are passed as the "description prompt" to indic-parler-tts.
+# The model uses the description to control voice characteristics.
+# Descriptions are in English — the model handles Indic text in the actual speech.
+
+AGENT_VOICE_DESCRIPTIONS = {
+    "CustomerCare": (
+        "Priya speaks in a warm, calm, and professional tone. "
+        "The recording is clear with no background noise."
+    ),
+    "Shopper": (
+        "Arjun speaks in an energetic, friendly, and helpful tone. "
+        "The recording is clear with no background noise."
+    ),
+    "OrderOps": (
+        "Meera speaks in a clear, efficient, and reassuring tone. "
+        "The recording is clear with no background noise."
+    ),
+}
+
+DEFAULT_VOICE_DESCRIPTION = (
+    "A clear, neutral voice speaking at a moderate pace. "
+    "The recording is clear with no background noise."
+)
+
+
+def get_tts_description(agent_name: str) -> str:
+    """Get the voice description prompt for a given agent."""
+    return AGENT_VOICE_DESCRIPTIONS.get(agent_name, DEFAULT_VOICE_DESCRIPTION)
 
 
 @dataclass
@@ -55,14 +87,19 @@ class WebVoicePipeline:
         self.sample_rate = sample_rate
         self.min_speech_samples = int(sample_rate * 0.6)
         self.manual_stop_min_samples = int(sample_rate * 0.2)
-        self.language_guard = EnglishLanguageGuard()
+        self.language_validator = LanguageValidator()
         self.session: Optional[VoiceSession] = None
         self.use_denoising = False
-        try:
-            self.denoiser = Denoiser()
-        except Exception as e:
-            print(f"[WebPipeline] Failed to load denoiser: {e}")
-            self.denoiser = None
+        # Current language context — updated every utterance by Whisper
+        self._current_language_code = "en"
+        self._current_language_name = "English"
+        self.denoiser = None
+        if self.use_denoising:
+            try:
+                self.denoiser = Denoiser()
+            except Exception as e:
+                print(f"[WebPipeline] Failed to load denoiser: {e}")
+                self.denoiser = None
         self._response_lock = asyncio.Lock()
         self._cancel_response = False
         self._turn_sequence = 0
@@ -75,7 +112,6 @@ class WebVoicePipeline:
         self.silence_chunks = 0
         self.chunks_since_last_partial = 0
         self.active_speech_chunks = 0
-        self.asr_stream: Optional[ASRStreamHandle] = None
         self.last_partial_text = ""
         if not hasattr(self, 'short_query_history'):
             self.short_query_history: list[float] = []
@@ -150,7 +186,7 @@ class WebVoicePipeline:
 
     @staticmethod
     async def _drain_pending_tts_items(
-        tts_queue: asyncio.Queue[tuple[str, str] | None],
+        tts_queue: asyncio.Queue[tuple[str, str, str] | None],
     ) -> None:
         while True:
             try:
@@ -167,6 +203,8 @@ class WebVoicePipeline:
         self.session = VoiceSession()
         self._reset_state()
         self.short_query_history = []
+        self._current_language_code = "en"
+        self._current_language_name = "English"
         # Full denoiser reset (including neural network state) for new sessions
         if self.denoiser is not None:
             self.denoiser.reset()
@@ -207,7 +245,6 @@ class WebVoicePipeline:
                 # We haven't officially started a speech block yet.
                 self.speech_buffer.append(samples)
                 self.active_speech_chunks += 1
-                self._stream_audio_chunk(samples)
                 
                 # Require 6 consecutive chunks (192ms) of constant "speech" to barge-in
                 if self.active_speech_chunks >= 6:
@@ -223,13 +260,9 @@ class WebVoicePipeline:
                 self.speech_buffer.append(samples)
                 self.silence_chunks = 0
                 self.chunks_since_last_partial += 1
-
-                partial_text = self._stream_audio_chunk(samples)
-                if partial_text:
-                    return {"status": "speech_partial", "text": partial_text}
                 
                 # Emit a partial transcript every 15 chunks (~480ms)
-                if not self.asr.supports_streaming and self.chunks_since_last_partial >= 15:
+                if self.chunks_since_last_partial >= 15:
                     self.chunks_since_last_partial = 0
                     audio_array = np.concatenate(self.speech_buffer)
                     if len(audio_array.shape) > 1:
@@ -242,14 +275,6 @@ class WebVoicePipeline:
             self.silence_chunks += 1
             # ~800ms of silence (32ms * 25 chunks)
             if self.silence_chunks > 25:
-                if self.asr.supports_streaming:
-                    final_text = self._finish_streaming_text(
-                        min_samples=self.min_speech_samples
-                    )
-                    if final_text is None:
-                        return {"status": "listening"}
-                    return {"status": "speech_end", "text": final_text}
-
                 audio_array = self._consume_speech_buffer(
                     min_samples=self.min_speech_samples
                 )
@@ -296,63 +321,12 @@ class WebVoicePipeline:
         self._reset_state()
         return audio_array
 
-    def _stream_audio_chunk(self, samples: np.ndarray) -> Optional[str]:
-        """
-        Feed the next PCM chunk into the streaming ASR backend and return a changed partial
-        transcript when one becomes available.
-        """
-        if not self.asr.supports_streaming:
-            return None
-
-        if self.asr_stream is None:
-            self.asr_stream = self.asr.create_stream()
-
-        partial_text = self.asr.stream_transcribe(samples, self.asr_stream).strip()
-        if partial_text and partial_text != self.last_partial_text:
-            self.last_partial_text = partial_text
-            self._mark_first_partial(partial_text)
-            return partial_text
-        return None
-
-    def _finish_streaming_text(self, min_samples: int) -> Optional[str]:
-        """
-        Finalize the streaming ASR session if enough speech has been collected and return the
-        committed transcript text.
-        """
-        audio_array = self._build_audio_array()
-        stream = self.asr_stream
-        cached_partial = self.last_partial_text
-
-        if audio_array is None or len(audio_array) < min_samples:
-            self._reset_state()
-            self._discard_turn_trace("too_short")
-            return None
-
-        final_text = cached_partial
-        if stream is not None:
-            final_text = self.asr.finish_stream(stream).strip() or cached_partial
-
-        self._reset_state()
-        if final_text:
-            trace = self._mark_final_transcript(final_text)
-            if trace.user_speech_finished_at is None:
-                trace.user_speech_finished_at = time.perf_counter()
-        return final_text or None
-
     def finalize_current_utterance(self) -> dict[str, Any]:
         """
         Force-complete the current utterance, typically when the user taps stop.
         Uses a shorter minimum duration than silence-based finalization because the
         explicit user action indicates they are done speaking.
         """
-        if self.asr.supports_streaming:
-            final_text = self._finish_streaming_text(
-                min_samples=self.manual_stop_min_samples
-            )
-            if final_text is None:
-                return {"status": "listening"}
-            return {"status": "speech_end", "text": final_text}
-
         audio_array = self._consume_speech_buffer(
             min_samples=self.manual_stop_min_samples
         )
@@ -365,13 +339,33 @@ class WebVoicePipeline:
             
         return {"status": "speech_end", "audio": audio_array}
 
-    def transcribe(self, audio_array: np.ndarray) -> str:
-        """Run ASR on a complete speech segment."""
+    def transcribe(self, audio_array: np.ndarray) -> ASRResult:
+        """
+        Run ASR on a complete speech segment.
+        Returns ASRResult with text, language_code, and confidence.
+        Updates the pipeline's current language context.
+        """
         start = time.time()
-        text = self.asr.transcribe(audio_array)
+        asr_result = self.asr.transcribe(audio_array)
         latency = time.time() - start
-        print(f"[WebPipeline ASR] '{text}'")
-        return text
+
+        # Resolve language (fallback to English for unsupported languages)
+        lang_code, lang_name = self.language_validator.resolve(asr_result.language_code)
+
+        # Update pipeline language context for this session
+        self._current_language_code = lang_code
+        self._current_language_name = lang_name
+
+        print(
+            f"[WebPipeline ASR] '{asr_result.text}' "
+            f"[lang={lang_code}/{lang_name}] "
+            f"[{latency:.2f}s]"
+        )
+        return ASRResult(
+            text=asr_result.text,
+            language_code=lang_code,
+            confidence=asr_result.confidence,
+        )
 
     def cancel_active_response(self) -> None:
         """Signal any in-flight response generation to stop as soon as possible."""
@@ -380,36 +374,18 @@ class WebVoicePipeline:
         if trace is not None and trace.cancelled_at is None:
             trace.cancelled_at = time.perf_counter()
 
-    async def _send_english_retry(self, send_callback: SendCallback) -> None:
-        active_agent = self.active_agent_name
-        await send_callback({
-            "type": "transcript",
-            "role": "ai",
-            "text": ENGLISH_RETRY_MESSAGE,
-            "agent": active_agent,
-            "partial": False,
-        })
-
-        tts = self.tts_models.get(active_agent, list(self.tts_models.values())[0])
-        audio_data, fs = await asyncio.get_event_loop().run_in_executor(
-            None, tts.synthesize, ENGLISH_RETRY_MESSAGE
-        )
-        if len(audio_data) > 0:
-            pcm_data = (audio_data * 32767).astype(np.int16).tobytes()
-            await send_callback({
-                "type": "audio",
-                "data": pcm_data,
-                "sample_rate": fs,
-            })
-
-        await send_callback({"type": "status", "value": "idle"})
-
-    async def generate_response(self, text: str, send_callback: SendCallback) -> None:
+    async def generate_response(
+        self,
+        text: str,
+        send_callback: SendCallback,
+        language_code: str | None = None,
+        language_name: str | None = None,
+    ) -> None:
         """
         Run LLM → TTS pipeline and call send_callback for each result.
         send_callback receives dicts like:
           {"type": "transcript", "role": "user", "text": ...}
-          {"type": "transcript", "role": "ai", "text": ..., "agent": ...}
+          {"type": "transcript", "role": "ai", "text": ..., "agent": ..., "language": ..., "language_name": ...}
           {"type": "audio", "data": bytes, "sample_rate": int}
           {"type": "agent", "name": str}
           {"type": "status", "value": str}
@@ -421,21 +397,13 @@ class WebVoicePipeline:
         if len(stripped_text) < 2:
             return
 
+        # Use provided language or fall back to pipeline's current context
+        lang_code = language_code or self._current_language_code
+        lang_name = language_name or self._current_language_name
+
         trace = self._mark_final_transcript(stripped_text)
         if trace.user_speech_finished_at is None:
             trace.user_speech_finished_at = time.perf_counter()
-
-        language_decision = self.language_guard.evaluate(stripped_text)
-        if not language_decision.allow:
-            print(
-                "[WebPipeline] Rejected non-English transcript "
-                f"(language={language_decision.language}, "
-                f"confidence={language_decision.confidence:.3f}): '{stripped_text}'"
-            )
-            await self._send_english_retry(send_callback)
-            trace.response_finished_at = time.perf_counter()
-            self._log_turn_trace(trace, "rejected")
-            return
 
         # LAYER 2 FILTER: Short Text Rolling Window
         words = stripped_text.split()
@@ -457,13 +425,15 @@ class WebVoicePipeline:
         async with self._response_lock:
             self._cancel_response = False
             await send_callback({"type": "status", "value": "thinking"})
-            await self._do_generate(stripped_text, send_callback, trace)
+            await self._do_generate(stripped_text, send_callback, trace, lang_code, lang_name)
 
     async def _do_generate(
         self,
         text: str,
         send_callback: SendCallback,
         trace: TurnTrace,
+        language_code: str,
+        language_name: str,
     ) -> None:
         """Internal: actual LLM→TTS pipeline, runs under _response_lock."""
         assert self.session is not None
@@ -472,8 +442,8 @@ class WebVoicePipeline:
         ai_full_text = ""
         trace.response_started_at = time.perf_counter()
         
-        # Queue to decouple LLM generation from TTS generation
-        tts_queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue(maxsize=4)
+        # Queue items are now (sentence, active_agent, voice_description) or None sentinel
+        tts_queue: asyncio.Queue[tuple[str, str, str] | None] = asyncio.Queue(maxsize=4)
         
         async def tts_worker() -> None:
             """Background worker that streams TTS sub-chunks to the browser as they're generated."""
@@ -483,7 +453,7 @@ class WebVoicePipeline:
                     tts_queue.task_done()
                     break
 
-                sentence, active_agent = item
+                sentence, active_agent, voice_desc = item
 
                 if self._cancel_response:
                     tts_queue.task_done()
@@ -498,7 +468,7 @@ class WebVoicePipeline:
                 # Use streaming TTS when available for lower time-to-first-audio
                 if hasattr(tts, 'synthesize_streaming'):
                     loop = asyncio.get_event_loop()
-                    stream = tts.synthesize_streaming(sentence)
+                    stream = tts.synthesize_streaming(sentence, voice_desc)
                     print(f"  [TTS] '{sentence[:40]}...'")
 
                     while True:
@@ -523,7 +493,7 @@ class WebVoicePipeline:
                 else:
                     # Fallback for TTS models without streaming
                     audio_data, fs = await asyncio.get_event_loop().run_in_executor(
-                        None, tts.synthesize, sentence
+                        None, tts.synthesize, sentence, voice_desc
                     )
                     tts_latency = time.time() - tts_start
                     print(f"  [TTS] '{sentence[:40]}...'")
@@ -544,7 +514,12 @@ class WebVoicePipeline:
         worker_task = asyncio.create_task(tts_worker())
 
         try:
-            for token in session.stream_response(text):
+            # Pass language through to the LangGraph session
+            for token in session.stream_response(
+                text,
+                language_code=language_code,
+                language_name=language_name,
+            ):
                 # Check if this response was cancelled (new speech started)
                 if self._cancel_response:
                     print("[WebPipeline] Response cancelled by new input.")
@@ -564,23 +539,27 @@ class WebVoicePipeline:
                     "role": "ai",
                     "text": token, # Send raw token immediately
                     "agent": active_agent,
+                    "language": language_code,
+                    "language_name": language_name,
                     "partial": True,
                 })
                 
                 # Process the token through the chunker to get words/sentences for TTS
+                voice_desc = get_tts_description(active_agent)
                 for sentence in chunker.process_token(token):
                     if trace.first_tts_chunk_at is None:
                         trace.first_tts_chunk_at = time.perf_counter()
                     # Put it in the queue for the worker to synthesize
-                    await tts_queue.put((sentence, active_agent))
+                    await tts_queue.put((sentence, active_agent, voice_desc))
 
             if not self._cancel_response:
                 # Flush remaining text from chunker into the TTS queue
                 for sentence in chunker.flush():
                     active_agent = session.active_agent_name
+                    voice_desc = get_tts_description(active_agent)
                     if trace.first_tts_chunk_at is None:
                         trace.first_tts_chunk_at = time.perf_counter()
-                    await tts_queue.put((sentence, active_agent))
+                    await tts_queue.put((sentence, active_agent, voice_desc))
             else:
                 await self._drain_pending_tts_items(tts_queue)
 
@@ -601,6 +580,8 @@ class WebVoicePipeline:
                 "role": "ai",
                 "text": ai_full_text.strip(),
                 "agent": session.active_agent_name,
+                "language": language_code,
+                "language_name": language_name,
                 "partial": False,
             })
             await send_callback({"type": "status", "value": "idle"})

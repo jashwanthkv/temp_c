@@ -1,76 +1,60 @@
-import os
-from dataclasses import dataclass
+"""
+Multilingual language validator.
+Whisper provides the language code directly — no separate detection needed.
+This module validates, maps, and provides fallback logic.
+"""
 
 
-@dataclass(frozen=True)
-class LanguageDecision:
-    language: str
-    confidence: float
-    allow: bool
+SUPPORTED_LANGUAGES = {
+    "hi", "bn", "te", "mr", "ta", "ur", "gu", "kn",
+    "or", "pa", "ml", "as", "ne", "sa",
+    "en",  # English always supported
+}
+
+LANGUAGE_NAMES = {
+    "hi": "Hindi",       "bn": "Bengali",    "te": "Telugu",
+    "mr": "Marathi",     "ta": "Tamil",      "ur": "Urdu",
+    "gu": "Gujarati",    "kn": "Kannada",    "or": "Odia",
+    "pa": "Punjabi",     "ml": "Malayalam",   "as": "Assamese",
+    "ne": "Nepali",      "sa": "Sanskrit",    "en": "English",
+}
+
+# Languages that use right-to-left scripts
+RTL_LANGUAGES = {"ur", "ks", "sd"}
 
 
-class EnglishLanguageGuard:
+class LanguageValidator:
     """
-    Production-grade transcript gate backed by a real language classifier.
-
-    This keeps policy separate from the WebSocket pipeline and makes the
-    behavior tunable via environment variables.
+    Thin validator for Whisper-detected language codes.
+    If the detected language is unsupported, falls back to English.
     """
 
-    def __init__(self) -> None:
-        self.enabled = self._is_truthy(os.getenv("ASR_ENFORCE_ENGLISH", "true"))
-        self.min_confidence = float(
-            os.getenv("ASR_ENGLISH_CONFIDENCE_THRESHOLD", "0.80")
+    def is_supported(self, lang_code: str) -> bool:
+        """Check if the detected language is in our supported set."""
+        return lang_code in SUPPORTED_LANGUAGES
+
+    def get_name(self, lang_code: str) -> str:
+        """Get the display name for a language code."""
+        return LANGUAGE_NAMES.get(lang_code, lang_code)
+
+    def is_rtl(self, lang_code: str) -> bool:
+        """Check if the language uses a right-to-left script."""
+        return lang_code in RTL_LANGUAGES
+
+    def resolve(self, lang_code: str) -> tuple[str, str]:
+        """
+        Resolve a detected language code to a supported (code, name) pair.
+        Falls back to English if the language is unsupported.
+
+        Returns:
+            Tuple of (language_code, language_name)
+        """
+        if self.is_supported(lang_code):
+            return lang_code, self.get_name(lang_code)
+
+        # Unsupported language (e.g. Bodo, Santali, Dogri) → fall back to English
+        print(
+            f"[LanguageValidator] Unsupported language '{lang_code}' detected. "
+            "Falling back to English."
         )
-        self.min_chars = int(os.getenv("ASR_ENGLISH_MIN_CHARS", "24"))
-        self.min_words = int(os.getenv("ASR_ENGLISH_MIN_WORDS", "5"))
-
-        if not self.enabled:
-            self._identifier = None
-            return
-
-        try:
-            from langid.langid import LanguageIdentifier, model
-        except ImportError as exc:
-            raise RuntimeError(
-                "English transcript enforcement requires the `langid` package. "
-                "Run `uv sync` from the repo root to install updated dependencies."
-            ) from exc
-
-        identifier = LanguageIdentifier.from_modelstring(model, norm_probs=True)
-        identifier.set_languages(None)
-        self._identifier = identifier
-
-    def evaluate(self, text: str) -> LanguageDecision:
-        stripped = text.strip()
-        if not self.enabled or len(stripped) < 2:
-            return LanguageDecision(language="unknown", confidence=0.0, allow=True)
-
-        alpha_chars = sum(char.isalpha() for char in stripped)
-        if alpha_chars < 3:
-            return LanguageDecision(language="unknown", confidence=0.0, allow=True)
-
-        word_count = sum(1 for token in stripped.split() if any(ch.isalpha() for ch in token))
-        if alpha_chars < self.min_chars or word_count < self.min_words:
-            return LanguageDecision(language="unknown", confidence=0.0, allow=True)
-
-        assert self._identifier is not None
-        language, confidence = self._identifier.classify(stripped)
-
-        if language == "en":
-            return LanguageDecision(
-                language=language,
-                confidence=float(confidence),
-                allow=True,
-            )
-
-        allow = float(confidence) < self.min_confidence
-        return LanguageDecision(
-            language=language,
-            confidence=float(confidence),
-            allow=allow,
-        )
-
-    @staticmethod
-    def _is_truthy(value: str) -> bool:
-        return value.strip().lower() in {"1", "true", "yes", "on"}
+        return "en", "English"

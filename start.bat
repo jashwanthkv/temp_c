@@ -5,6 +5,12 @@ echo ===================================================
 
 :: Environment variables
 set PYTHONUNBUFFERED=1
+:: Model cache paths — force all model downloads to H: drive
+set HF_HOME=H:\Cipher\models\huggingface
+set HF_TOKEN=
+set WHISPER_DOWNLOAD_DIR=H:\Cipher\models\whisper
+:: uv package cache — C: drive may not have enough space
+set UV_CACHE_DIR=H:\Cipher\.uv-cache
 :: Note: LD_PRELOAD is Linux-specific and removed here.
 
 :: 1. Backend Check and Start
@@ -24,7 +30,7 @@ set "ACCESS_LOG_FLAG=--no-access-log"
 if "%OPENVOICE_ACCESS_LOG%"=="1" set "ACCESS_LOG_FLAG="
 set "UVICORN_LOG_LEVEL=warning"
 if not "%OPENVOICE_UVICORN_LOG_LEVEL%"=="" set "UVICORN_LOG_LEVEL=%OPENVOICE_UVICORN_LOG_LEVEL%"
-start "OpenVoice Backend" cmd /k "uv run uvicorn src.api.server:app --host 0.0.0.0 --port 8000 --log-level %UVICORN_LOG_LEVEL% %ACCESS_LOG_FLAG%"
+start "OpenVoice Backend" cmd /k "uv run --no-sync uvicorn src.api.server:app --host 0.0.0.0 --port 8000 --log-level %UVICORN_LOG_LEVEL% %ACCESS_LOG_FLAG%"
 cd ..
 
 :: 2. Frontend Check and Start

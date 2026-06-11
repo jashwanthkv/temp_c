@@ -10,6 +10,10 @@ wheels/
 .venv/
 .env
 
+# model files
+models/
+.env/
+
 # TTS voice models
 *.onnx
 *.onnx.json
