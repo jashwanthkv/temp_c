@@ -7,7 +7,6 @@ echo ===================================================
 set PYTHONUNBUFFERED=1
 :: Model cache paths — force all model downloads to H: drive
 set HF_HOME=H:\Cipher\models\huggingface
-set HF_TOKEN=
 set WHISPER_DOWNLOAD_DIR=H:\Cipher\models\whisper
 :: uv package cache — C: drive may not have enough space
 set UV_CACHE_DIR=H:\Cipher\.uv-cache
