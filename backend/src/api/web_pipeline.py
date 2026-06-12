@@ -30,24 +30,12 @@ SendCallback = Callable[[dict[str, Any]], Awaitable[None]]
 # Descriptions are in English — the model handles Indic text in the actual speech.
 
 AGENT_VOICE_DESCRIPTIONS = {
-    "CustomerCare": (
-        "Priya speaks in a warm, calm, and professional tone. "
-        "The recording is clear with no background noise."
-    ),
-    "Shopper": (
-        "Arjun speaks in an energetic, friendly, and helpful tone. "
-        "The recording is clear with no background noise."
-    ),
-    "OrderOps": (
-        "Meera speaks in a clear, efficient, and reassuring tone. "
-        "The recording is clear with no background noise."
-    ),
+    "CustomerCare": "female, young adult, moderate pitch, indian accent",
+    "Shopper": "male, young adult, moderate pitch, indian accent",
+    "OrderOps": "female, young adult, moderate pitch, indian accent",
 }
 
-DEFAULT_VOICE_DESCRIPTION = (
-    "A clear, neutral voice speaking at a moderate pace. "
-    "The recording is clear with no background noise."
-)
+DEFAULT_VOICE_DESCRIPTION = "female, young adult, moderate pitch, american accent"
 
 
 def get_tts_description(agent_name: str) -> str:
@@ -593,7 +581,9 @@ class WebVoicePipeline:
                 trace.cancelled_at = time.perf_counter()
             raise
         except Exception as e:
+            import traceback
             print(f"[WebPipeline] Error during response generation: {e}")
+            traceback.print_exc()
             await send_callback({"type": "status", "value": "idle"})
             trace.cancelled_at = time.perf_counter()
             self._log_turn_trace(trace, "failed")

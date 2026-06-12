@@ -14,7 +14,7 @@ class Denoiser:
         if model_path is None:
             model_path = os.path.join(
                 os.path.dirname(__file__), 
-                "../../models/deepfilternet/DeepFilterNet3.onnx"
+                "../../../models/deepfilternet/DeepFilterNet3.onnx"
             )
         
         if not os.path.exists(model_path):

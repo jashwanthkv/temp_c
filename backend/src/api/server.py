@@ -52,16 +52,16 @@ class WebRTCOffer(BaseModel):
 def _build_pipeline() -> "WebVoicePipeline":
     """Instantiate the heavy ML models (runs once, in-process)."""
     from src.vad.silero import SileroVAD
-    from src.asr.whisper_asr import WhisperASR
-    from src.tts.indic_tts import IndicParlerTTS
+    from src.asr.conformer_asr import ConformerASR
+    from src.tts.omni_tts import OmniTTS
     from src.api.web_pipeline import WebVoicePipeline
 
     print("[Server] Loading AI models...")
     vad = SileroVAD()
-    asr = WhisperASR()
+    asr = ConformerASR()
     # All agents share the same TTS model instance — voice differentiation
     # is done via description prompts, not separate model files.
-    shared_tts = IndicParlerTTS()
+    shared_tts = OmniTTS()
     tts_models = {
         "CustomerCare": shared_tts,
         "Shopper": shared_tts,

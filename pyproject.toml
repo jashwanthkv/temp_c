@@ -5,8 +5,7 @@ description = "Real-time multilingual voice AI assistant"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "faster-whisper>=1.2.1",
-    "parler-tts",
+    "omnivoice",
     "langchain>=1.2.10",
     "langchain-community>=0.4.1",
     "langchain-openai>=1.1.10",
@@ -21,14 +20,17 @@ dependencies = [
     "soundfile>=0.13.1",
     "torch>=2.4.0,<2.6.0",
     "torchaudio>=2.4.0,<2.6.0",
-    "onnxruntime-gpu>=1.24.2",
+    "onnxruntime-gpu==1.20.1",
     "langchain-groq>=1.1.2",
     "transformers>=4.45.0",
-    "huggingface-hub>=0.34.0,<1.0",
+    "accelerate>=0.26.0",
+    "huggingface-hub>=0.34.0",
     "langgraph-checkpoint-mongodb>=0.3.1",
     "pymongo>=4.11.1",
     "fastapi>=0.115.0",
     "aiortc>=1.9.0",
+    "onnxruntime==1.20.1",
+    "onnx==1.20.1",
 ]
 
 [tool.uv.sources]
