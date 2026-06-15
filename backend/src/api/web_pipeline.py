@@ -19,7 +19,6 @@ import numpy as np
 from src.core.interfaces import ASRResult, IASR, ITTS, IVAD
 from src.agents.session import VoiceSession
 from src.utils.chunker import SentenceChunker
-from src.utils.language_guard import LanguageValidator
 from src.audio.denoiser import Denoiser
 
 SendCallback = Callable[[dict[str, Any]], Awaitable[None]]
@@ -41,6 +40,16 @@ DEFAULT_VOICE_DESCRIPTION = "female, young adult, moderate pitch, american accen
 def get_tts_description(agent_name: str) -> str:
     """Get the voice description prompt for a given agent."""
     return AGENT_VOICE_DESCRIPTIONS.get(agent_name, DEFAULT_VOICE_DESCRIPTION)
+
+LANGUAGE_NAMES = {
+    "hi": "Hindi", "bn": "Bengali", "te": "Telugu", "mr": "Marathi",
+    "ta": "Tamil", "ur": "Urdu", "gu": "Gujarati", "kn": "Kannada",
+    "or": "Odia", "pa": "Punjabi", "ml": "Malayalam", "as": "Assamese",
+    "ne": "Nepali", "sa": "Sanskrit", "en": "English",
+}
+
+def get_language_name(code: str) -> str:
+    return LANGUAGE_NAMES.get(code, code)
 
 
 @dataclass
@@ -75,12 +84,12 @@ class WebVoicePipeline:
         self.sample_rate = sample_rate
         self.min_speech_samples = int(sample_rate * 0.6)
         self.manual_stop_min_samples = int(sample_rate * 0.2)
-        self.language_validator = LanguageValidator()
         self.session: Optional[VoiceSession] = None
         self.use_denoising = False
         # Current language context — updated every utterance by Whisper
         self._current_language_code = "en"
         self._current_language_name = "English"
+        self._language_votes = ["en"]
         self.denoiser = None
         if self.use_denoising:
             try:
@@ -193,6 +202,7 @@ class WebVoicePipeline:
         self.short_query_history = []
         self._current_language_code = "en"
         self._current_language_name = "English"
+        self._language_votes = ["en"]
         # Full denoiser reset (including neural network state) for new sessions
         if self.denoiser is not None:
             self.denoiser.reset()
@@ -249,14 +259,6 @@ class WebVoicePipeline:
                 self.silence_chunks = 0
                 self.chunks_since_last_partial += 1
                 
-                # Emit a partial transcript every 15 chunks (~480ms)
-                if self.chunks_since_last_partial >= 15:
-                    self.chunks_since_last_partial = 0
-                    audio_array = np.concatenate(self.speech_buffer)
-                    if len(audio_array.shape) > 1:
-                        audio_array = audio_array[:, 0]
-                    return {"status": "speech_partial", "audio": audio_array}
-                    
                 return {"status": "accumulating"}
         elif self.is_speaking:
             self.speech_buffer.append(samples)
@@ -334,11 +336,15 @@ class WebVoicePipeline:
         Updates the pipeline's current language context.
         """
         start = time.time()
-        asr_result = self.asr.transcribe(audio_array)
+        try:
+            asr_result = self.asr.transcribe(audio_array, context_language=self._current_language_code)
+        except TypeError:
+            asr_result = self.asr.transcribe(audio_array)
         latency = time.time() - start
 
-        # Resolve language (fallback to English for unsupported languages)
-        lang_code, lang_name = self.language_validator.resolve(asr_result.language_code)
+        # Language from ASR Result
+        lang_code = asr_result.language_code
+        lang_name = get_language_name(lang_code)
 
         # Update pipeline language context for this session
         self._current_language_code = lang_code
@@ -346,7 +352,7 @@ class WebVoicePipeline:
 
         print(
             f"[WebPipeline ASR] '{asr_result.text}' "
-            f"[lang={lang_code}/{lang_name}] "
+            f"[detected={lang_code}/{lang_name}] "
             f"[{latency:.2f}s]"
         )
         return ASRResult(
@@ -426,7 +432,7 @@ class WebVoicePipeline:
         """Internal: actual LLM→TTS pipeline, runs under _response_lock."""
         assert self.session is not None
         session = self.session
-        chunker = SentenceChunker()
+        chunker = SentenceChunker(first_chunk_words=100, continuation_words=100, max_words=200)
         ai_full_text = ""
         trace.response_started_at = time.perf_counter()
         

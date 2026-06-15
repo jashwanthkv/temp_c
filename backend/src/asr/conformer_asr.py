@@ -10,6 +10,17 @@ os.environ["HF_HOME"] = r"H:\Cipher\models\huggingface"
 import torch
 import torchaudio
 import numpy as np
+
+# PyTorch JIT bug on Windows: The AI4Bharat Conformer preprocessor crashes when
+# trying to compile a custom C++ CUDA kernel (nvrtc) for complex number math.
+# We disable TorchScript fusion to force it to use standard eager execution.
+torch._C._jit_set_profiling_mode(False)
+torch._C._jit_set_profiling_executor(False)
+torch._C._jit_override_can_fuse_on_gpu(False)
+torch._C._jit_override_can_fuse_on_cpu(False)
+torch._C._jit_set_nvfuser_enabled(False)
+torch._C._jit_set_texpr_fuser_enabled(False)
+
 from transformers import (
     Wav2Vec2ForSequenceClassification,
     AutoFeatureExtractor,
@@ -18,6 +29,14 @@ from transformers import (
     AutoProcessor,
     pipeline
 )
+
+try:
+    from speechbrain.inference.classifiers import EncoderClassifier
+except ImportError:
+    import subprocess
+    print("[ASR] speechbrain not found. Installing stable release 1.1.0 using uv...")
+    subprocess.check_call(["uv", "pip", "install", "speechbrain>=1.1.0"])
+    from speechbrain.inference.classifiers import EncoderClassifier
 
 from src.core.interfaces import ASRResult, IASR
 
@@ -31,11 +50,12 @@ class ConformerASR(IASR):
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         device_name = "GPU" if self.device == "cuda" else "CPU"
         
-        print(f"[ASR] Loading LID model (onecxi/vakgyata-base) on {device_name}...")
-        lid_model_id = "onecxi/vakgyata-base"
-        self.lid_processor = AutoFeatureExtractor.from_pretrained(lid_model_id)
-        self.lid_model = Wav2Vec2ForSequenceClassification.from_pretrained(lid_model_id).to(self.device)
-        self.lid_model.eval()
+        print(f"[ASR] Loading SpeechBrain LID model (TalTechNLP/voxlingua107-epaca-tdnn) on {device_name}...")
+        self.lid_model = EncoderClassifier.from_hparams(
+            source="TalTechNLP/voxlingua107-epaca-tdnn",
+            savedir="tmp",
+            run_opts={"device": self.device},
+        )
 
         print(f"[ASR] Loading ASR model (ai4bharat/indic-conformer-600m-multilingual) on {device_name}...")
         asr_model_id = "ai4bharat/indic-conformer-600m-multilingual"
@@ -67,8 +87,8 @@ class ConformerASR(IASR):
         Map the output of vakgyata-base to the language code expected by indic-conformer.
         indic-conformer supports: "hi", "mr", "ta", "te", "kn", "gu", "pa", "bn", "ml", "as", "or", "ur", "en"
         """
-        # Lowercase and clean
-        clean_label = lid_label.lower().strip()
+        # Lowercase and clean. SpeechBrain outputs format like 'ta: Tamil'
+        clean_label = lid_label.split(":")[0].strip().lower()
         
         mapping = {
             "hindi": "hi", "hi-in": "hi", "hi": "hi",
@@ -102,14 +122,11 @@ class ConformerASR(IASR):
             audio_data = audio_data[:, 0]
 
         # 1. Run LID
-        inputs = self.lid_processor(audio_data, sampling_rate=sample_rate, return_tensors="pt").to(self.device)
-        with torch.no_grad():
-            logits = self.lid_model(**inputs).logits
-            probs = logits.softmax(dim=-1).cpu().numpy()[0]
-            
-        pred_idx = probs.argmax()
-        lid_label = self.lid_model.config.id2label.get(pred_idx, "en")
-        confidence = float(probs[pred_idx])
+        signal = torch.tensor(audio_data).unsqueeze(0).to(self.device)
+        prediction = self.lid_model.classify_batch(signal)
+        # prediction format: (out_prob, score, index, text_lab)
+        confidence = float(prediction[1].exp().item())
+        lid_label = prediction[3][0] # e.g. 'ta: Tamil'
         
         lang_code = self._map_language(lid_label)
         
