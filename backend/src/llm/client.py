@@ -20,7 +20,10 @@ def build_language_instruction(lang_code: str, lang_name: str) -> str:
     For other languages, instructs the LLM to respond in that language's script.
     """
     if lang_code == "en":
-        return ""
+        return (
+            "IMPORTANT: Please respond in the exact same language and script the user used. "
+            "If their input is in English, respond in English. If their input is in another language's script (like Tamil or Telugu), respond in that language."
+        )
     return (
         f"IMPORTANT: The user is speaking {lang_name}. "
         f"You MUST respond entirely in {lang_name} script. "

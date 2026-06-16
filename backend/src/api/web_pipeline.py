@@ -183,7 +183,7 @@ class WebVoicePipeline:
 
     @staticmethod
     async def _drain_pending_tts_items(
-        tts_queue: asyncio.Queue[tuple[str, str, str] | None],
+        tts_queue: asyncio.Queue[tuple[str, str, str, str] | None],
     ) -> None:
         while True:
             try:
@@ -263,8 +263,8 @@ class WebVoicePipeline:
         elif self.is_speaking:
             self.speech_buffer.append(samples)
             self.silence_chunks += 1
-            # ~800ms of silence (32ms * 25 chunks)
-            if self.silence_chunks > 25:
+            # ~1600ms of silence (32ms * 50 chunks)
+            if self.silence_chunks > 50:
                 audio_array = self._consume_speech_buffer(
                     min_samples=self.min_speech_samples
                 )
@@ -336,10 +336,7 @@ class WebVoicePipeline:
         Updates the pipeline's current language context.
         """
         start = time.time()
-        try:
-            asr_result = self.asr.transcribe(audio_array, context_language=self._current_language_code)
-        except TypeError:
-            asr_result = self.asr.transcribe(audio_array)
+        asr_result = self.asr.transcribe(audio_array, context_language=self._current_language_code)
         latency = time.time() - start
 
         # Language from ASR Result
@@ -432,22 +429,22 @@ class WebVoicePipeline:
         """Internal: actual LLM→TTS pipeline, runs under _response_lock."""
         assert self.session is not None
         session = self.session
-        chunker = SentenceChunker(first_chunk_words=100, continuation_words=100, max_words=200)
+        chunker = SentenceChunker()
         ai_full_text = ""
         trace.response_started_at = time.perf_counter()
         
-        # Queue items are now (sentence, active_agent, voice_description) or None sentinel
-        tts_queue: asyncio.Queue[tuple[str, str, str] | None] = asyncio.Queue(maxsize=4)
+        # Queue items: (sentence, active_agent, voice_description, language_code) or None sentinel
+        tts_queue: asyncio.Queue[tuple[str, str, str, str] | None] = asyncio.Queue(maxsize=4)
         
         async def tts_worker() -> None:
-            """Background worker that streams TTS sub-chunks to the browser as they're generated."""
+            """Background worker that synthesizes TTS chunks and sends audio to the browser."""
             while True:
                 item = await tts_queue.get()
                 if item is None:  # Sentinel value to exit worker
                     tts_queue.task_done()
                     break
 
-                sentence, active_agent, voice_desc = item
+                sentence, active_agent, voice_desc, lang = item
 
                 if self._cancel_response:
                     tts_queue.task_done()
@@ -459,48 +456,34 @@ class WebVoicePipeline:
 
                 tts_start = time.time()
                 
-                # Use streaming TTS when available for lower time-to-first-audio
-                if hasattr(tts, 'synthesize_streaming'):
-                    loop = asyncio.get_event_loop()
-                    stream = tts.synthesize_streaming(sentence, voice_desc)
-                    print(f"  [TTS] '{sentence[:40]}...'")
+                await send_callback({
+                    "type": "tts_log",
+                    "direction": "sent",
+                    "text": sentence
+                })
+                
+                audio_data, fs = await asyncio.get_event_loop().run_in_executor(
+                    None, tts.synthesize, sentence, voice_desc, lang
+                )
+                tts_latency = time.time() - tts_start
+                print(f"  [TTS] '{sentence[:40]}...' ({tts_latency:.2f}s)")
+                
+                await send_callback({
+                    "type": "tts_log",
+                    "direction": "received",
+                    "text": sentence,
+                    "audio_length": len(audio_data) if audio_data is not None else 0
+                })
 
-                    while True:
-                        chunk = await loop.run_in_executor(
-                            None, lambda: next(stream, None)
-                        )
-                        if chunk is None:
-                            break
-
-                        audio_data, fs = chunk
-                        if self._cancel_response or len(audio_data) == 0:
-                            break
-                        if trace.first_audio_sent_at is None:
-                            trace.first_audio_sent_at = time.perf_counter()
-                        pcm_data = (audio_data * 32767).astype(np.int16).tobytes()
-                        await send_callback({
-                            "type": "audio",
-                            "data": pcm_data,
-                            "sample_rate": fs,
-                        })
-                    tts_latency = time.time() - tts_start
-                else:
-                    # Fallback for TTS models without streaming
-                    audio_data, fs = await asyncio.get_event_loop().run_in_executor(
-                        None, tts.synthesize, sentence, voice_desc
-                    )
-                    tts_latency = time.time() - tts_start
-                    print(f"  [TTS] '{sentence[:40]}...'")
-
-                    if not self._cancel_response and len(audio_data) > 0:
-                        if trace.first_audio_sent_at is None:
-                            trace.first_audio_sent_at = time.perf_counter()
-                        pcm_data = (audio_data * 32767).astype(np.int16).tobytes()
-                        await send_callback({
-                            "type": "audio",
-                            "data": pcm_data,
-                            "sample_rate": fs,
-                        })
+                if not self._cancel_response and len(audio_data) > 0:
+                    if trace.first_audio_sent_at is None:
+                        trace.first_audio_sent_at = time.perf_counter()
+                    pcm_data = (audio_data * 32767).astype(np.int16).tobytes()
+                    await send_callback({
+                        "type": "audio",
+                        "data": pcm_data,
+                        "sample_rate": fs,
+                    })
                 
                 tts_queue.task_done()
 
@@ -509,7 +492,7 @@ class WebVoicePipeline:
 
         try:
             # Pass language through to the LangGraph session
-            for token in session.stream_response(
+            async for token in session.astream_response(
                 text,
                 language_code=language_code,
                 language_name=language_name,
@@ -544,7 +527,7 @@ class WebVoicePipeline:
                     if trace.first_tts_chunk_at is None:
                         trace.first_tts_chunk_at = time.perf_counter()
                     # Put it in the queue for the worker to synthesize
-                    await tts_queue.put((sentence, active_agent, voice_desc))
+                    await tts_queue.put((sentence, active_agent, voice_desc, language_code))
 
             if not self._cancel_response:
                 # Flush remaining text from chunker into the TTS queue
@@ -553,7 +536,7 @@ class WebVoicePipeline:
                     voice_desc = get_tts_description(active_agent)
                     if trace.first_tts_chunk_at is None:
                         trace.first_tts_chunk_at = time.perf_counter()
-                    await tts_queue.put((sentence, active_agent, voice_desc))
+                    await tts_queue.put((sentence, active_agent, voice_desc, language_code))
             else:
                 await self._drain_pending_tts_items(tts_queue)
 

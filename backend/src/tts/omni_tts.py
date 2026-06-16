@@ -34,9 +34,14 @@ class OmniTTS(ITTS):
 
         print(f"[TTS] {model_name} loaded on {device_name}.")
 
-    def synthesize(self, text: str, voice_description: str = "") -> tuple[np.ndarray, int]:
+    def synthesize(self, text: str, voice_description: str = "", language: str = "") -> tuple[np.ndarray, int]:
         """
         Synthesize text to audio.
+        
+        Args:
+            text: The text to synthesize.
+            voice_description: Voice style prompt (e.g., "female, young adult, moderate pitch").
+            language: Optional ISO 639-1 language hint for correct phoneme selection.
         """
         if not text or not text.strip():
             return np.array([], dtype=np.float32), self.sample_rate
@@ -47,6 +52,8 @@ class OmniTTS(ITTS):
             kwargs = {"text": text}
             if voice_description:
                 kwargs["instruct"] = voice_description
+            if language:
+                kwargs["language"] = language
                 
             audio_output_list = self.model.generate(**kwargs)
             
@@ -68,11 +75,3 @@ class OmniTTS(ITTS):
                 audio_np = audio_np / max_val
 
         return audio_np, self.sample_rate
-
-    def synthesize_streaming(self, text: str, voice_description: str = ""):
-        """
-        Fallback non-streaming yield for the pipeline chunks.
-        """
-        audio, sr = self.synthesize(text, voice_description)
-        if audio.size > 0:
-            yield audio, sr

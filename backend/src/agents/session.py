@@ -175,3 +175,48 @@ class VoiceSession:
 
         if yield_buffer:
             print(f"[{self._cached_agent}]: {yield_buffer.strip()}")
+
+    async def astream_response(
+        self,
+        user_text: str,
+        language_code: str = "en",
+        language_name: str = "English",
+    ):
+        """
+        Async version of stream_response to avoid blocking the main event loop.
+        """
+        inputs: dict[str, Any] = {
+            "messages": [HumanMessage(content=user_text)],
+            "language_code": language_code,
+            "language_name": language_name,
+        }
+        
+        yield_buffer = ""
+        agent_nodes = {"CustomerCare", "Shopper", "OrderOps"}
+
+        stream_iter = self.graph.astream(
+            inputs,
+            config=self.config,
+            stream_mode="messages",
+        )
+
+        async for msg, metadata in stream_iter:
+            node_name = metadata.get("langgraph_node")
+            
+            if node_name in agent_nodes and node_name != self._cached_agent:
+                print(f"  ✓ Switched: {self._cached_agent} → {node_name}")
+                self._cached_agent = node_name
+                
+            if isinstance(msg, AIMessage) and isinstance(msg.content, str) and msg.content:
+                yield msg.content
+                yield_buffer += msg.content
+                
+            tool_call_chunks = getattr(msg, "tool_call_chunks", None)
+            if tool_call_chunks:
+                tc_chunk = cast(dict[str, Any], tool_call_chunks[0])
+                tool_name = tc_chunk.get("name")
+                if tool_name:
+                    print(f"  [Calling: {tool_name}]")
+
+        if yield_buffer:
+            print(f"[{self._cached_agent}]: {yield_buffer.strip()}")

@@ -161,7 +161,16 @@ export function useVoicePipeline() {
         }
         break;
 
+      case 'tts_log':
+        if (msg.direction === 'sent') {
+          console.log(`[TTS_STREAM] Sent to TTS chunk: "${msg.text}"`);
+        } else if (msg.direction === 'received') {
+          console.log(`[TTS_STREAM] Received from TTS chunk: "${msg.text}" | audio size: ${msg.audio_length} samples`);
+        }
+        break;
+
       case 'audio':
+        console.log(`[TTS_STREAM] Playing audio chunk, base64 size: ${msg.data.length} chars, sampleRate: ${msg.sampleRate}`);
         playAudioChunk(msg.data, msg.sampleRate);
         break;
 

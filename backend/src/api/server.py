@@ -247,7 +247,7 @@ async def webrtc_offer(offer: WebRTCOffer):
         if not response_task.done():
             conn_pipeline.cancel_active_response()
             response_task.cancel()
-            with suppress(asyncio.CancelledError):
+            with suppress(Exception):
                 await response_task
         response_task = None
 
@@ -509,7 +509,7 @@ async def websocket_voice(ws: WebSocket):
             if not response_task.done():
                 conn_pipeline.cancel_active_response()
                 response_task.cancel()
-                with suppress(asyncio.CancelledError):
+                with suppress(Exception):
                     await response_task
             response_task = None
 

@@ -24,8 +24,15 @@ class IVAD(ABC):
 
 class IASR(ABC):
     @abstractmethod
-    def transcribe(self, audio_array: np.ndarray, sample_rate: int = 16000) -> ASRResult:
-        """Transcribes the given audio array into text with language detection."""
+    def transcribe(self, audio_array: np.ndarray, sample_rate: int = 16000, context_language: str = "en") -> ASRResult:
+        """Transcribes the given audio array into text with language detection.
+        
+        Args:
+            audio_array: Float32 numpy array of audio samples.
+            sample_rate: Sample rate of the audio (default 16000).
+            context_language: ISO 639-1 code of the language the user was speaking
+                in the previous turn. Used to bias LID when confidence is low.
+        """
         pass
 
 class ITTS(ABC):

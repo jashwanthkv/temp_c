@@ -11,11 +11,16 @@ class SentenceChunker:
     Strips markdown formatting so TTS reads clean, natural text.
     """
 
+    # Minimum number of cleaned words before a chunk is allowed to be emitted.
+    # Prevents tiny fragments (e.g., "Sure," or "Well, I") from reaching the
+    # NAR TTS model, which struggles with very short inputs.
+    MIN_EMIT_WORDS = 3
+
     def __init__(
         self,
-        first_chunk_words: int = 4,
-        continuation_words: int = 7,
-        max_words: int = 14,
+        first_chunk_words: int = 6,
+        continuation_words: int = 10,
+        max_words: int = 20,
     ) -> None:
         self.buffer = ""
         self.first_chunk_words = first_chunk_words
@@ -46,9 +51,14 @@ class SentenceChunker:
     def _target_words(self) -> int:
         return self.continuation_words if self.has_emitted_chunk else self.first_chunk_words
 
-    def _emit_chunk(self, chunk: str) -> str | None:
+    def _emit_chunk(self, chunk: str, force: bool = False) -> str | None:
+        """Clean a chunk for TTS. Returns None if the chunk is too short to emit
+        (unless force=True, which is used during flush at end of generation)."""
         cleaned = self._clean_for_tts(chunk)
         if not cleaned:
+            return None
+        # Don't emit tiny fragments — they cause the NAR TTS to drop words
+        if not force and len(cleaned.split()) < self.MIN_EMIT_WORDS:
             return None
         self.has_emitted_chunk = True
         return cleaned
@@ -59,8 +69,13 @@ class SentenceChunker:
             end_idx += 1
 
         chunk = self.buffer[:end_idx].strip()
-        self.buffer = self.buffer[end_idx:]
-        return self._emit_chunk(chunk)
+        remainder = self.buffer[end_idx:]
+        result = self._emit_chunk(chunk)
+        if result is not None:
+            # Chunk was accepted — commit the split
+            self.buffer = remainder
+        # If result is None the buffer stays untouched so the text accumulates
+        return result
 
     def _split_at_word_count(self, word_count: int) -> str | None:
         raw_words = self.buffer.split()
@@ -77,8 +92,11 @@ class SentenceChunker:
             end_idx += 1
 
         chunk = self.buffer[:end_idx].strip()
-        self.buffer = self.buffer[end_idx:]
-        return self._emit_chunk(chunk)
+        remainder = self.buffer[end_idx:]
+        result = self._emit_chunk(chunk)
+        if result is not None:
+            self.buffer = remainder
+        return result
 
     def process_token(self, token: str):
         """
@@ -98,34 +116,40 @@ class SentenceChunker:
                 emitted = self._split_at_match_end(sentence_match.end())
                 if emitted:
                     yield emitted
-                continue
+                    continue
+                # Chunk was too short to emit — wait for more tokens
+                break
 
             clause_match = self.clause_pattern.search(self.buffer)
-            if clause_match and word_count >= max(3, target_words - 1):
+            if clause_match and word_count >= max(6, target_words - 1):
                 emitted = self._split_at_match_end(clause_match.end())
                 if emitted:
                     yield emitted
-                continue
+                    continue
+                break
 
             if word_count >= self.max_words:
                 emitted = self._split_at_word_count(self.max_words)
                 if emitted:
                     yield emitted
-                continue
+                    continue
+                break
 
             if word_count >= target_words and self.buffer.endswith((" ", "\n")):
                 emitted = self._split_at_word_count(target_words)
                 if emitted:
                     yield emitted
-                continue
+                    continue
+                break
 
             break
 
     def flush(self):
         """
         Yields any remaining text in the buffer (used at the end of generation).
+        Force=True allows emitting short fragments at the very end.
         """
-        cleaned = self._emit_chunk(self.buffer.strip())
+        cleaned = self._emit_chunk(self.buffer.strip(), force=True)
         self.buffer = ""
         if cleaned:
             yield cleaned
