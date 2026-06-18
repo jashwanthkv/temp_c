@@ -124,6 +124,7 @@ export function useWebRTC(offerPath = '/api/webrtc/offer', handlers = {}, autoCo
     disconnect();
     connectionIdRef.current = currentConnectionId;
     setStatus('connecting');
+    console.log('[Transport DEBUG] Starting WebRTC connection...');
 
     const peerConnection = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     peerConnectionRef.current = peerConnection;
@@ -139,10 +140,12 @@ export function useWebRTC(offerPath = '/api/webrtc/offer', handlers = {}, autoCo
       peerConnectionRef.current === peerConnection;
 
     controlChannel.onopen = () => {
+      console.log('[Transport DEBUG] controlChannel.onopen fired, isCurrent=', isCurrent());
       if (!isCurrent()) {
         return;
       }
       setStatus('connected');
+      console.log('[Transport DEBUG] Status set to CONNECTED');
       handlersRef.current.onOpen?.();
     };
 
@@ -162,6 +165,7 @@ export function useWebRTC(offerPath = '/api/webrtc/offer', handlers = {}, autoCo
     };
 
     controlChannel.onerror = (error) => {
+      console.error('[Transport DEBUG] controlChannel.onerror:', error);
       if (!isCurrent()) {
         return;
       }
@@ -169,6 +173,7 @@ export function useWebRTC(offerPath = '/api/webrtc/offer', handlers = {}, autoCo
     };
 
     controlChannel.onclose = () => {
+      console.log('[Transport DEBUG] controlChannel.onclose fired, isCurrent=', isCurrent());
       if (!isCurrent()) {
         return;
       }
@@ -185,10 +190,11 @@ export function useWebRTC(offerPath = '/api/webrtc/offer', handlers = {}, autoCo
     };
 
     peerConnection.onconnectionstatechange = () => {
+      const state = peerConnection.connectionState;
+      console.log('[Transport DEBUG] connectionStateChange:', state, 'isCurrent=', isCurrent());
       if (!isCurrent()) {
         return;
       }
-      const state = peerConnection.connectionState;
       if (state === 'connected') {
         setStatus('connected');
         return;
@@ -210,14 +216,19 @@ export function useWebRTC(offerPath = '/api/webrtc/offer', handlers = {}, autoCo
     };
 
     try {
+      console.log('[Transport DEBUG] Creating offer...');
       const offer = await peerConnection.createOffer();
       await peerConnection.setLocalDescription(offer);
+      console.log('[Transport DEBUG] Waiting for ICE gathering...');
       await waitForIceGatheringComplete(peerConnection);
+      console.log('[Transport DEBUG] ICE gathering complete');
 
       if (!isCurrent()) {
+        console.log('[Transport DEBUG] Not current after ICE, aborting');
         return;
       }
 
+      console.log('[Transport DEBUG] Sending offer to', `${API_BASE_URL}${offerPath}`);
       const response = await fetch(`${API_BASE_URL}${offerPath}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -227,18 +238,22 @@ export function useWebRTC(offerPath = '/api/webrtc/offer', handlers = {}, autoCo
         }),
       });
 
+      console.log('[Transport DEBUG] Offer response status:', response.status);
       if (!response.ok) {
         throw new Error(`Offer failed with status ${response.status}`);
       }
 
       const answer = await response.json();
+      console.log('[Transport DEBUG] Got answer, setting remote description...');
       await peerConnection.setRemoteDescription(
         new RTCSessionDescription({
           type: answer.type,
           sdp: answer.sdp,
         })
       );
+      console.log('[Transport DEBUG] Remote description set successfully');
     } catch (error) {
+      console.error('[Transport DEBUG] Connection FAILED:', error);
       if (isCurrent()) {
         console.error('[Transport] WebRTC connection failed:', error);
         setStatus('disconnected');
@@ -247,6 +262,7 @@ export function useWebRTC(offerPath = '/api/webrtc/offer', handlers = {}, autoCo
       }
     } finally {
       isConnectingRef.current = false;
+      console.log('[Transport DEBUG] connect() finished, isConnecting=false');
     }
   }, [disconnect, offerPath, scheduleReconnect]);
 

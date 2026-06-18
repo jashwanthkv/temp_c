@@ -13,7 +13,7 @@ class OmniTTS(ITTS):
     """
 
     def __init__(self) -> None:
-        model_name = os.getenv("TTS_MODEL_NAME", "k2-fsa/OmniVoice")
+        model_name = os.getenv("TTS_MODEL_NAME", "k2-fsa/OmniVoice",)
         self.device = "cuda:0" if torch.cuda.is_available() else "cpu"
         device_name = "GPU" if "cuda" in self.device else "CPU"
         print(f"[TTS] Loading {model_name} on {device_name}...")
@@ -26,6 +26,7 @@ class OmniTTS(ITTS):
             )
             # Assuming OmniVoice has an attribute or property for its native sample rate
             self.sample_rate = getattr(self.model, "sample_rate", getattr(self.model, "sr", SAMPLE_RATE))
+
         except Exception as exc:
             raise RuntimeError(
                 f"Failed to load TTS model '{model_name}'. "

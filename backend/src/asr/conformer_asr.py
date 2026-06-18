@@ -1,4 +1,8 @@
 import os
+import json
+import tempfile
+import soundfile as sf
+from google import genai
 from dotenv import load_dotenv, find_dotenv
 
 # Load .env variables (like HF_TOKEN for gated repos) before any HuggingFace imports
@@ -116,6 +120,7 @@ class ConformerASR(IASR):
         for lang, conf in per_word_results:
             if lang != "en" and conf >= 0.5:
                 native_votes.append((lang, conf))
+
         
         total_words = len(per_word_results)
         if total_words > 0 and (len(native_votes) / total_words) < 0.35:
@@ -171,19 +176,21 @@ class ConformerASR(IASR):
             # Too short for word-level, just default to English rather than getting stuck on a previous session language
             return ASRResult(text="", language_code="en", confidence=1.0)
             
-        # 1. Quick Whisper pass for English transcription (in case Gemini votes EN)
+        # 1. Quick Whisper pass for word timestamps (and English transcription)
         try:
-            whisper_result = self.whisper_pipe(audio_data, return_timestamps=False)
+            whisper_result = self.whisper_pipe(audio_data, return_timestamps="word")
             whisper_text = whisper_result["text"]
+            chunks = whisper_result.get("chunks", [])
         except Exception as e:
-            print(f"[ASR] Whisper fallback failed: {e}")
+            print(f"[ASR] Whisper word timestamp failed: {e}")
             whisper_text = ""
+            chunks = []
 
         # 2. Gemini 2.5 Flash LID
         lang_code = "en"
         confidence = 1.0
         
-        if self.genai_client:
+        if False and self.genai_client:  # Gemini disabled in favor of chunk-based local LID
             # Write audio to temporary WAV file for Gemini upload
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_file:
                 sf.write(tmp_file.name, audio_data, sample_rate)
@@ -236,35 +243,23 @@ class ConformerASR(IASR):
             print("[ASR LID] No Gemini API key, defaulting to 'en'")
             lang_code = "en"
 
-        '''
-        # --- OLD SPEECHBRAIN LID LOGIC (COMMENTED OUT) ---
-        # 1. Quick Whisper pass for word timestamps (and English transcription)
-        try:
-            whisper_result = self.whisper_pipe(audio_data, return_timestamps="word")
-            whisper_text = whisper_result["text"]
-            chunks = whisper_result.get("chunks", [])
-        except Exception as e:
-            print(f"[ASR] Whisper word timestamp failed: {e}")
-            whisper_text = ""
-            chunks = []
-
-        # 2. Per-word LID
-        per_word_results = []
+        # --- 2-WORD CHUNK AVERAGE VOTING LID ---
+        lang_code = "en"
+        confidence = 1.0
+        
         if len(chunks) > 0:
-            # We have word boundaries
             slices = []
-            for chunk in chunks:
-                timestamp = chunk.get("timestamp")
-                if not timestamp:
-                    continue
-                    
-                start_time, end_time = timestamp
-                # Sometimes end_time is None for the last word
+            # Group into 2-word chunks
+            for i in range(0, len(chunks), 2):
+                chunk_group = chunks[i:i+2]
+                start_time = chunk_group[0].get("timestamp", [None, None])[0]
+                end_time = chunk_group[-1].get("timestamp", [None, None])[1]
+                
                 if start_time is None:
                     continue
                 if end_time is None:
                     end_time = duration
-                
+                    
                 start_idx = int(start_time * sample_rate)
                 end_idx = int(end_time * sample_rate)
                 
@@ -293,26 +288,37 @@ class ConformerASR(IASR):
                     
                 batch_tensor = torch.tensor(np.array(batch)).to(self.device)
                 
+                lang_confidences = {}
+                lang_counts = {}
+                
                 with torch.no_grad():
                     predictions = self.lid_model.classify_batch(batch_tensor)
                     labels = predictions[3]
                     scores = predictions[1]
                     
                     for i in range(len(labels)):
-                        # If batch has size 1, indexing might behave differently if not careful, 
-                        # but SpeechBrain usually returns a list of labels
                         label = labels[i]
                         conf = float(torch.exp(scores[i]).item())
                         lang = self._map_language(label)
-                        per_word_results.append((lang, conf))
-        
-        # 3. Voting Algorithm
-        lang_code = "en"
-        confidence = 1.0
-        
-        if len(per_word_results) > 0:
-            lang_code = self._vote_language(per_word_results, context_language)
-            print(f"[ASR LID] Word-level results: {per_word_results} -> Final: {lang_code}")
+                        
+                        lang_confidences[lang] = lang_confidences.get(lang, 0.0) + conf
+                        lang_counts[lang] = lang_counts.get(lang, 0) + 1
+                        
+                # Calculate averages
+                averages = {lang: lang_confidences[lang] / lang_counts[lang] for lang in lang_confidences}
+                
+                if averages:
+                    best_lang = max(averages, key=averages.get)
+                    best_conf = averages[best_lang]
+                    
+                    if best_lang == "en" and best_conf < 0.6:
+                        lang_code = context_language
+                        confidence = best_conf
+                    else:
+                        lang_code = best_lang
+                        confidence = best_conf
+                        
+                    print(f"[ASR LID] 2-word averages: {averages} -> Final: {lang_code}")
         else:
             # Fallback to single-pass if no chunks were found
             wav_tensor = torch.tensor(audio_data).unsqueeze(0).to(self.device)
@@ -326,8 +332,7 @@ class ConformerASR(IASR):
             if confidence < 0.65:
                 lang_code = "en"
             print(f"[ASR LID] Single-pass fallback: raw={raw_lang_code} conf={confidence:.2f} -> final={lang_code}")
-        # --- END OLD SPEECHBRAIN LID LOGIC ---
-        '''
+        # --- END 2-WORD CHUNK AVERAGE VOTING LID ---
 
         # 4. ASR Dispatch
         supported_by_indic = {

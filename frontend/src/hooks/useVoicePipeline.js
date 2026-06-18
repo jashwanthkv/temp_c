@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { useWebRTC } from './useWebRTC';
+import { useWebSocket } from './useWebSocket';
 import { useAudio } from './useAudio';
 import { DEFAULT_AGENT } from '../config/agents';
 
@@ -207,8 +207,8 @@ export function useVoicePipeline() {
     onClose: () => console.log('[Pipeline] Realtime transport disconnected'),
   };
 
-  const { status: connectionStatus, sendJson, sendBinary } = useWebRTC(
-    '/api/webrtc/offer',
+  const { status: connectionStatus, sendJson, sendBinary } = useWebSocket(
+    '/ws/voice',
     transportHandlers,
     true
   );

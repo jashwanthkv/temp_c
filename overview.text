@@ -1,0 +1,140 @@
+================================================================================
+  CIPHER / OPENVOICE AI — SYSTEM OVERVIEW
+================================================================================
+
+
+────────────────────────────────────────────────────────────────────────────────
+  PYTHON DEPENDENCIES  (pyproject.toml)
+────────────────────────────────────────────────────────────────────────────────
+
+  ┌─────────────────────────────────────────┬───────────────────────┬────────────────────────────────────────────────────────┐
+  │ Package                                 │ Used By               │ Purpose                                                │
+  ├─────────────────────────────────────────┼───────────────────────┼────────────────────────────────────────────────────────┤
+  │ omnivoice                               │ omni_tts.py           │ OmniVoice TTS model                                    │
+  │ torch >= 2.4.0, < 2.6.0                 │ Everywhere            │ PyTorch (CUDA)                                         │
+  │ torchaudio >= 2.4.0, < 2.6.0            │ conformer_asr.py      │ Audio processing                                       │
+  │ transformers >= 4.45.0                  │ conformer_asr.py      │ Whisper pipeline, AutoModel                            │
+  │ accelerate >= 0.26.0                    │ Model loading         │ HF model parallelism                                   │
+  │ huggingface-hub >= 0.34.0               │ Model downloads       │ HuggingFace hub integration                            │
+  │ speechbrain >= 1.1.0                    │ conformer_asr.py      │ Language ID model (SpeechBrain LID)                    │
+  │ silero-vad >= 6.2.1                     │ silero.py             │ Voice Activity Detection                               │
+  │ fastapi >= 0.115.0                      │ server.py             │ Web server                                             │
+  │ aiortc >= 1.9.0                         │ server.py             │ WebRTC transport                                       │
+  │ python-dotenv >= 1.2.2                  │ Everywhere            │ .env file loading                                      │
+  │ numpy >= 1.26, < 2.3                    │ Everywhere            │ Array operations                                       │
+  │ scipy >= 1.17.1                         │ denoiser.py           │ Polyphase resampling                                   │
+  │ soundfile >= 0.13.1                     │ conformer_asr.py      │ WAV file I/O (for Gemini LID path)                     │
+  │ onnxruntime == 1.20.1                   │ denoiser.py           │ DeepFilterNet3 ONNX inference                          │
+  │ onnxruntime-gpu == 1.20.1               │ denoiser.py           │ GPU-accelerated ONNX                                   │
+  │ onnx == 1.20.1                          │ denoiser.py           │ ONNX model format                                      │
+  │ langchain >= 1.2.10                     │ session.py, agents    │ LangChain core                                         │
+  │ langchain-community >= 0.4.1            │ Agents                │ Community integrations                                 │
+  │ langchain-openai >= 1.1.10              │ Agents                │ OpenAI model provider                                  │
+  │ langchain-core >= 0.2.10                │ Agents                │ Core abstractions                                      │
+  │ langchain-groq >= 1.1.2                 │ Agents                │ Groq API provider (active LLM)                         │
+  │ litellm[proxy] >= 1.79.2                │ Agents                │ LLM routing                                            │
+  │ openai >= 2.24.0                        │ Agents                │ OpenAI SDK                                             │
+  │ sounddevice >= 0.5.5                    │ —                     │ Possibly unused (no imports found)                  │
+  │ google-genai >= 2.8.0                   │ conformer_asr.py      │ Gemini LID — currently DISABLED (if False guard)    │
+  └─────────────────────────────────────────┴───────────────────────┴────────────────────────────────────────────────────────┘
+
+  [!] IMPORTANT
+      google-genai is imported but the Gemini LID path is disabled via `if False and self.genai_client`.
+      It is dead code. SpeechBrain 2-word chunk voting is the currently active LID method.
+
+  [i] NOTE
+      langgraph-checkpoint-mongodb and pymongo are installed but the pipeline uses MemorySaver (in-memory).
+      MongoDB is NOT actively needed unless you want persistent cross-session memory.
+
+
+────────────────────────────────────────────────────────────────────────────────
+  FRONTEND DEPENDENCIES  (package.json)
+────────────────────────────────────────────────────────────────────────────────
+
+  ┌──────────────────────────┬──────────────────────────────────┐
+  │ Package                  │ Purpose                          │
+  ├──────────────────────────┼──────────────────────────────────┤
+  │ react ^19.2.0            │ UI framework                     │
+  │ react-dom ^19.2.0        │ React DOM rendering              │
+  │ vite ^7.3.1              │ Dev server + bundler             │
+  │ @vitejs/plugin-react     │ React + Vite integration         │
+  │ eslint + plugins         │ Linting                          │
+  └──────────────────────────┴──────────────────────────────────┘
+
+
+────────────────────────────────────────────────────────────────────────────────
+   MODELS TO DOWNLOAD  (HuggingFace — first launch)
+────────────────────────────────────────────────────────────────────────────────
+
+  ┌────────────────────────┬──────────────────────────────────────────────┬───────────────┬──────────────────────────────────────────────┐
+  │ Model                  │ Source                                       │ Size          │ Downloaded By                                │
+  ├────────────────────────┼──────────────────────────────────────────────┼───────────────┼──────────────────────────────────────────────┤
+  │ Silero VAD             │ snakers4/silero-vad                          │ ~2 MB         │ silero-vad pip package (auto)                │
+  │ Whisper Small          │ openai/whisper-small                         │ ~500 MB       │ transformers pipeline (auto on first run)     │
+  │ SpeechBrain LID        │ speechbrain/lang-id-voxlingua107-ecapa       │ ~100 MB       │ speechbrain EncoderClassifier (auto)         │
+  │ Indic Conformer        │ ai4bharat/indic-conformer-600m-multilingual  │ ~600 MB       │ transformers AutoModel (auto on first run)    │
+  │ OmniVoice              │ k2-fsa/OmniVoice                             │ ~1.5 GB       │ omnivoice from_pretrained (auto on first run)│
+  │ DeepFilterNet3 (ONNX)  │ Serkan007/DeepFilterNet3-ONNX                │ ~8 MB         │ Manual via download_onnx.py                  │
+  └────────────────────────┴──────────────────────────────────────────────┴───────────────┴──────────────────────────────────────────────┘
+
+  Total first-run download:  ~2.7 GB
+  Subsequent runs:           Uses HF cache — no re-download needed.
+
+  [i] DeepFilterNet3 is already present at:  models/deepfilternet/DeepFilterNet3.onnx
+
+
+────────────────────────────────────────────────────────────────────────────────
+  ENVIRONMENT VARIABLES  (backend/.env)
+────────────────────────────────────────────────────────────────────────────────
+
+  ┌───────────────────────────┬────────────────────────────────────────────────────────┬────────────────────────────────────────────────────┐
+  │ Variable                  │ Purpose                                                │ Required?                                          │
+  ├───────────────────────────┼────────────────────────────────────────────────────────┼────────────────────────────────────────────────────┤
+  │ GROQ_API_KEY              │ Groq API key for LLM (gpt-oss-120b)                    │ YES — LLM won't work without it                 │
+  │ HF_HOME                   │ HuggingFace model cache directory                      │ YES — controls where ~3 GB of models go         │
+  │ HF_TOKEN                  │ HuggingFace auth token (for gated repos)               │ YES — needed for private model downloads         │
+  │ WHISPER_DOWNLOAD_DIR      │ Whisper model cache                                    │ Optional  (HF_HOME already covers this)             │
+  │ WHISPER_MODEL_SIZE        │ Set to 'medium' in .env — code loads 'whisper-small'   │ MISMATCH — .env says medium, code loads small   │
+  │ TTS_MODEL_NAME            │ OmniVoice model name                                   │ Optional  (defaults to k2-fsa/OmniVoice)            │
+  │ DATABASE_URL              │ MongoDB connection string                               │ Not actively used (MemorySaver is in use)       │
+  │ GEMINI_API_KEY            │ Google Gemini API key                                  │ Not used (Gemini LID path is disabled)          │
+  │ OPENAI_API_KEY            │ OpenAI API key                                         │ Recommended to use instead of Groq
+  │ OMNIVOICE_REF_AUDIO_*     │ Voice cloning reference audio paths                    │ use if Voice cloning is Required
+  │ OMNIVOICE_REF_TEXT_*      │ Voice cloning reference transcripts                    │ use if Voice cloning is Required
+  └───────────────────────────┴────────────────────────────────────────────────────────┴────────────────────────────────────────────────────┘
+
+
+────────────────────────────────────────────────────────────────────────────────
+   STARTUP SEQUENCE
+────────────────────────────────────────────────────────────────────────────────
+
+  STEP 1 — Run start.bat
+  ┌──────────────────────────────────────────────────────────────────────────┐
+  │  1. Sets env vars:  HF_HOME, WHISPER_DOWNLOAD_DIR, UV_CACHE_DIR          │
+  │  2. Opens new terminal →  uv run uvicorn src.api.server:app              │
+  │                            --host 0.0.0.0 --port 8000                    │
+  │  3. Opens new terminal →  npm run dev   (Vite frontend on port 5173)     │
+  └──────────────────────────────────────────────────────────────────────────┘
+
+  STEP 2 — First WebRTC/WebSocket connection triggers lazy model loading
+  ┌──────────────────────────────────────────────────────────────────────────┐
+  │  server.py → _build_pipeline() runs in a background thread               │
+  │                                                                          │
+  │  1. SileroVAD            ~instant                                        │
+  │  2. ConformerASR          loads 3 sub-models:                            │
+  │       ├─ SpeechBrain LID          ~100 MB                                │
+  │       ├─ AI4Bharat Indic Conformer ~600 MB                               │
+  │       └─ Whisper Small pipeline   ~500 MB                                │
+  │  3. Gemini client         reads API key only (no model weight load)       │
+  │  4. OmniVoice TTS         ~1.5 GB                                        │
+  │                                                                          │
+  │  → Server prints:  [Server] AI models ready.                             │
+  └──────────────────────────────────────────────────────────────────────────┘
+
+  [!] NOTE
+      Models are NOT pre-loaded at server start. Loading happens lazily on the
+      FIRST connection. This means the first user waits ~30–60 seconds while
+      all models load into GPU VRAM. All subsequent connections are instant.
+
+
+================================================================================

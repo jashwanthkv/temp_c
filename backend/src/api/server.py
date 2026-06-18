@@ -33,9 +33,9 @@ if not WEBRTC_VERBOSE:
 if TYPE_CHECKING:
     from src.api.web_pipeline import WebVoicePipeline
 
-# ─── Lazy-loaded heavy AI components ────────────────────────────────────────
-# We delay imports of torch / ML models until they are actually needed so the
-# server process starts fast and the /api/health endpoint works instantly.
+# ─── Pipeline singleton ─────────────────────────────────────────────────────
+# Models are loaded eagerly at server startup (in a background thread) so the
+# first real user connection is instant rather than waiting 30-60 seconds.
 
 _pipeline_instance: "WebVoicePipeline | None" = None
 _pipeline_lock = asyncio.Lock()
@@ -131,12 +131,44 @@ async def _wait_for_ice_complete(peer_connection: Any) -> None:
     await ice_complete.wait()
 
 
-# ─── FastAPI App ────────────────────────────────────────────────────────────
+# ─── FastAPI App (with lifespan for eager model pre-warming) ────────────────
+
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Load all heavy ML models in the background at server startup.
+    
+    By the time the first user connects, models are already warm in GPU VRAM
+    instead of making the first caller wait 30-60 seconds for cold loading.
+    """
+    loop = asyncio.get_event_loop()
+    loop.run_in_executor(None, _eager_load_pipeline)
+    yield
+    # ── Shutdown ──
+    if _webrtc_peer_connections:
+        peers = list(_webrtc_peer_connections.values())
+        _webrtc_peer_connections.clear()
+        for peer in peers:
+            with suppress(Exception):
+                await peer.close()
+
+
+def _eager_load_pipeline() -> None:
+    """Blocking call to build the pipeline — runs in a thread pool."""
+    global _pipeline_instance, _pipeline_init_error
+    try:
+        _pipeline_instance = _build_pipeline()
+    except Exception as exc:
+        _pipeline_init_error = _format_pipeline_error(exc)
+        print(f"[Server] ❌ Model pre-load failed: {_pipeline_init_error}")
+
 
 app = FastAPI(
     title="OpenVoice AI",
     description="Real-time voice AI assistant API",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -148,24 +180,19 @@ app.add_middleware(
 )
 
 
-@app.on_event("shutdown")
-async def close_webrtc_peers() -> None:
-    if not _webrtc_peer_connections:
-        return
-
-    peers = list(_webrtc_peer_connections.values())
-    _webrtc_peer_connections.clear()
-    for peer in peers:
-        with suppress(Exception):
-            await peer.close()
-
 
 # ─── REST Endpoints ────────────────────────────────────────────────────────
 
 @app.get("/api/health")
 async def health():
+    if _pipeline_init_error is not None:
+        status = "error"
+    elif _pipeline_instance is None:
+        status = "loading"   # models are still warming up in the background
+    else:
+        status = "ok"
     return {
-        "status": "ok" if _pipeline_init_error is None else "error",
+        "status": status,
         "models_loaded": _pipeline_instance is not None,
         "init_error": _pipeline_init_error,
     }
@@ -226,12 +253,19 @@ async def webrtc_offer(offer: WebRTCOffer):
                 return
 
             if msg["type"] == "audio":
-                audio_b64 = base64.b64encode(msg["data"]).decode("ascii")
-                await send_control({
-                    "type": "audio",
-                    "data": audio_b64,
-                    "sampleRate": msg["sample_rate"],
-                })
+                # WebRTC data channels (aiortc) have a 64KB message size limit.
+                # A long sentence can easily exceed this, causing silent drops.
+                # We chunk the audio into 32KB pieces (safe for base64 + JSON overhead).
+                CHUNK_SIZE = 32000
+                raw_data = msg["data"]
+                for i in range(0, len(raw_data), CHUNK_SIZE):
+                    chunk = raw_data[i:i + CHUNK_SIZE]
+                    audio_b64 = base64.b64encode(chunk).decode("ascii")
+                    await send_control({
+                        "type": "audio",
+                        "data": audio_b64,
+                        "sampleRate": msg["sample_rate"],
+                    })
                 return
 
             await send_control(msg)
@@ -247,7 +281,7 @@ async def webrtc_offer(offer: WebRTCOffer):
         if not response_task.done():
             conn_pipeline.cancel_active_response()
             response_task.cancel()
-            with suppress(Exception):
+            with suppress(BaseException):
                 await response_task
         response_task = None
 
@@ -509,7 +543,7 @@ async def websocket_voice(ws: WebSocket):
             if not response_task.done():
                 conn_pipeline.cancel_active_response()
                 response_task.cancel()
-                with suppress(Exception):
+                with suppress(BaseException):
                     await response_task
             response_task = None
 
